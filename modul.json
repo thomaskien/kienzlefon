@@ -1,0 +1,9 @@
+{
+  "modul": "kienzlefon",
+  "version": "3.2.2",
+  "schnittstelle": 1,
+  "installer": "kienzlefon-installer.sh",
+  "funktionen": ["telefonanlage", "direktablage", "verschluesselung", "webadministration", "t2med"],
+  "abhaengigkeiten": {"kienzlefax": ">=3.3.19"},
+  "kompatibilitaet": {"t2med": ">=1.6.0"}
+}

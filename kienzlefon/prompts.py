@@ -68,6 +68,7 @@ PROMPT_CATALOG = (
     "queue_thankyou", "queue_youarenext", "queue_thereare", "queue_callswaiting",
     *QUEUE_NUMBER_PROMPTS,
     "more_concern", "concern_types",
+    "callback_direct", "callback_full", "callback_timeout",
 )
 
 
@@ -241,7 +242,7 @@ class PromptGenerator:
                 or not entry.tts_path.is_file()
             )
         }
-        removed = sorted(set(updated) - set(rendered))
+        removed = sorted(set(updated) - set(rendered)) if only is None else []
         for name in removed:
             updated.pop(name, None)
         changed: list[str] = []

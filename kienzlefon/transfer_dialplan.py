@@ -13,9 +13,14 @@ WRAPPERS = "; kienzlefon transfer wrappers begin"
 
 
 def render_transfer(config: AppConfig, features: dict[str, str]) -> str:
-    if not config.middleware.enabled:
+    if not config.middleware.enabled and not config.directory:
         return ""
-    staff = "|".join(staff_extensions(config)) or "never"
+    staff = "|".join(config.sip_names if config.directory else staff_extensions(config)) or "never"
+    local_employee = ""
+    if config.directory:
+        mobile = "|".join(sorted(config.mobile_extensions)) or "never"
+        local_employee = (' same => n,GotoIf($[${REGEX("^Local/(' + mobile
+                          + ')@kzf-phone-[0-9a-fA-F]+;1$" ${CHANNEL})}=1]?approved)\n').replace(";1", r"\;1")
     feature_lines = "\n".join(
         f' same => n,Set({function}={features[key]})'
         for key, function in (("atxfer", "FEATUREMAP(atxfer)"),
@@ -40,6 +45,8 @@ def render_transfer(config: AppConfig, features: dict[str, str]) -> str:
  same => n(internal),Dial(PJSIP/${KF_TRANSFER_NUMBER},120)
  same => n,Hangup()
 '''
+    if config.directory:
+        route = route.replace("Dial(PJSIP/${KF_TRANSFER_NUMBER},120)", "Gosub(kzf-dial,s,1(internal,${KF_TRANSFER_NUMBER},30,))")
     targets = "\n".join(f"exten => _{'X' * length},1,{route}" for length in range(2, 33))
     return rf'''
 ; Private AMI route; deliberately absent from endpoint/public includes.
@@ -51,8 +58,9 @@ exten => t,1,Hangup(21)
 
 [kienzlefon-transfer-prepare]
 exten => s,1,Set(KF_TRANSFER_READY=0)
- same => n,GotoIf($["${{CHANNEL(channeltype)}}"!="PJSIP"]?untrusted)
+{local_employee} same => n,GotoIf($["${{CHANNEL(channeltype)}}"!="PJSIP"]?untrusted)
  same => n,GotoIf($[${{REGEX("^({staff})$" ${{CHANNEL(endpoint)}})}}=0]?untrusted)
+ same => n(approved),NoOp(Mitarbeiter)
 {feature_lines}
 {feature_checks}
  same => n,Set(FEATURE(inherit)=yes)

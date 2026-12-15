@@ -56,7 +56,7 @@ def member_interface(extension: str) -> str:
 
 
 def queue_members(config: AppConfig) -> set[str]:
-    if config.control_api.enabled:
+    if config.control_api.enabled or config.directory:
         from .telephony_policy import managed_phones
 
         return set(managed_phones(config))

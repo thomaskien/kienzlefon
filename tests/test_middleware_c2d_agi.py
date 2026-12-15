@@ -72,7 +72,6 @@ def complete_replies(*, endpoint: str = "200 result=1 (202)\n", target: str):
     return [
         "200 result=1\n",
         agi_reply(REQUEST_ID),
-        agi_reply("empfang-1"),
         agi_reply("202"),
         endpoint,
         agi_reply(target),
@@ -107,7 +106,6 @@ def test_main_allows_matching_endpoint_and_sets_route_last(
     assert commands == [
         'SET VARIABLE KF_C2D_ALLOWED "0"',
         "GET VARIABLE KF_C2D_ID",
-        "GET VARIABLE KF_C2D_CLIENT",
         "GET VARIABLE KF_C2D_EXTENSION",
         "GET VARIABLE CHANNEL(endpoint)",
         "GET VARIABLE KF_C2D_TARGET",
@@ -175,7 +173,7 @@ def test_main_treats_endpoint_query_disconnect_as_regular_end(
     replies = complete_replies(
         endpoint=endpoint_reply,
         target="023311234567",
-    )[:5]
+    )[:4]
 
     commands = run_main(monkeypatch, config, replies)
 

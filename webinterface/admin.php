@@ -51,12 +51,6 @@ function require_csrf(): void
     }
 }
 
-function active_job_exists(): bool
-{
-    $jobs = glob(KZF_INBOX . '/job-*.json');
-    return is_array($jobs) && count($jobs) > 0;
-}
-
 function login_throttle(int $mode): array
 {
     $fallback = [
@@ -126,11 +120,11 @@ function queue_job(array $payload): string
     if (!is_dir(KZF_INBOX) || !is_writable(KZF_INBOX)) {
         throw new RuntimeException('Der sichere Auftragsordner ist nicht verfügbar.');
     }
-    if (active_job_exists()) {
-        throw new RuntimeException('Ein anderer Vorgang läuft bereits.');
+    if (count(glob(KZF_INBOX . '/job-*.json') ?: []) >= 64) {
+        throw new RuntimeException('Die Auftragswarteschlange ist voll. Bitte später erneut versuchen.');
     }
     $allowed = [
-        'save',
+        'save', 'save_commander', 'control_link', 'save_phone', 'delete_phone', 'save_line', 'delete_line',
         'save_routing_policy', 'set_local_member', 'preview_google_rate', 'save_google_rate',
         'record',
         'activate_candidate',
@@ -150,22 +144,32 @@ function queue_job(array $payload): string
     if ($encoded === false || strlen($encoded) > 262144) {
         throw new RuntimeException('Der Auftrag ist zu groß oder ungültig.');
     }
-    $handle = @fopen($temporary, 'x+b');
+    $previousMask = umask(0077);
+    try {
+        $handle = @fopen($temporary, 'x+b');
+    } finally {
+        umask($previousMask);
+    }
     if ($handle === false) {
         throw new RuntimeException('Der Auftrag konnte nicht sicher angelegt werden.');
     }
     try {
-        if (fwrite($handle, $encoded . "\n") === false) {
+        if (fwrite($handle, $encoded . "\n") !== strlen($encoded) + 1) {
             throw new RuntimeException('Der Auftrag konnte nicht geschrieben werden.');
         }
         fflush($handle);
         if (function_exists('fsync')) {
             fsync($handle);
         }
+    } catch (Throwable $error) {
+        @unlink($temporary);
+        throw $error;
     } finally {
         fclose($handle);
     }
-    chmod($temporary, 0640);
+    if (!in_array($payload['action'], ['save_commander', 'save_phone', 'save_line'], true)) {
+        chmod($temporary, 0640);
+    }
     if (!rename($temporary, $target)) {
         @unlink($temporary);
         throw new RuntimeException('Der Auftrag konnte nicht freigegeben werden.');
@@ -212,7 +216,7 @@ if ($secureCookie) {
 
 $state = read_json_file(KZF_STATE);
 $stateAvailable = is_array($state);
-$authRequired = $stateAvailable ? (bool)($state['auth_required'] ?? true) : true;
+$authRequired = ($state['auth_required'] ?? true) !== false;
 $authReady = $stateAvailable && (bool)($state['auth_ready'] ?? false);
 $currentPasswordHash = ($authRequired && is_readable(KZF_PASSWORD_HASH))
     ? trim((string)file_get_contents(KZF_PASSWORD_HASH))
@@ -284,6 +288,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['logout'])) {
 if (isset($_GET['api'])) {
     if (!$authenticated) {
         json_response(['ok' => false, 'error' => 'Anmeldung erforderlich.'], 401);
+    }
+    if ($_GET['api'] === 'telefonie' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        $book = read_json_file(KZF_RUNTIME . '/telefonie.json');
+        if (!$book) json_response(['error' => 'Bitte den Kienzlefon-Installer für die Telefonieeinrichtung ausführen.'], 503);
+        // Never send all SIP secrets to a browser opening the directory.
+        foreach ($book['phones'] as &$phone) unset($phone['password']);
+        unset($phone);
+        json_response($book);
+    }
+    if ($_GET['api'] === 'sip-password' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        require_csrf();
+        $book = read_json_file(KZF_RUNTIME . '/telefonie.json');
+        if (!$authReady || !$book || !isset($book['revision']) || ($book['revision'] !== ($_POST['revision'] ?? null))) {
+            json_response(['error' => 'Bitte die Nebenstellen neu laden.'], 409);
+        }
+        foreach ($book['phones'] as $phone) {
+            if ($phone['extension'] === ($_POST['extension'] ?? null) && $phone['kind'] === 'sip'
+                && isset($phone['password']) && $phone['password'] !== '') {
+                json_response(['password' => $phone['password']]);
+            }
+        }
+        json_response(['error' => 'Kein SIP-Passwort für diese Nebenstelle verfügbar.'], 404);
     }
     if ($_GET['api'] === 'audio') {
         if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !$stateAvailable) {
@@ -362,8 +388,26 @@ if (isset($_GET['api'])) {
             json_response(['ok' => false, 'error' => 'Ungültiges JSON.'], 400);
         }
         try {
-            $jobId = queue_job($payload);
-            json_response(['ok' => true, 'job_id' => $jobId], 202);
+            $answer = ['ok' => true];
+            if (($payload['action'] ?? '') === 'control_link') {
+                if (!$authReady) {
+                    throw new RuntimeException('Die Administration ist noch nicht vollständig eingerichtet.');
+                }
+                // A numeric routing ID such as "0" must remain an object key in JSON.
+                if (is_array($payload['changes']['routing_ids'] ?? null)) {
+                    $payload['changes']['routing_ids'] = (object)$payload['changes']['routing_ids'];
+                }
+                if (($payload['operation'] ?? '') === 'issue') {
+                    // Passwordless sessions already passed the configured LAN, loopback or WireGuard check.
+                    if ($authRequired && !$secureCookie && !in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1','::1'], true)) {
+                        throw new RuntimeException('Kopplungscode nur über HTTPS oder lokal abrufen.');
+                    }
+                    $answer['invite'] = bin2hex(random_bytes(16));
+                    $payload['code_sha256'] = hash('sha256', $answer['invite']);
+                }
+            }
+            $answer['job_id'] = queue_job($payload);
+            json_response($answer, 202);
         } catch (Throwable $error) {
             json_response(['ok' => false, 'error' => $error->getMessage()], 409);
         }
@@ -476,6 +520,7 @@ foreach (($state['sources'] ?? []) as $source) {
 $treeGroups = [
     'Eingang' => ['greeting_open', 'greeting_closed', 'emergency', 'urgent_help'],
     'Klassisches Hauptmenü' => $state['menu_order'] ?? ['menu_intro', 'menu_open', 'menu_closed', 'opening_hours_choice', 'pharmacy_access', 'specialist_access', 'phone_hours'],
+    'Persönlicher Praxiskontakt' => ['callback_direct', 'callback_full', 'callback_timeout'],
     'Gemeinsame Datenerfassung' => ['recording_hint', 'first_name', 'last_name', 'birth_date', 'callback_number'],
     'Taste 2 · Rezept' => ['first_medication', 'next_medication', 'medication_choice', 'prescription_information'],
     'Taste 3 · Überweisung' => ['specialty', 'referral_reason'],
@@ -512,7 +557,7 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
         button,input,textarea,select { font:inherit; }
         button { cursor:pointer; }
         .shell { min-height:100vh; display:grid; grid-template-columns:245px minmax(0,1fr); }
-        aside { background:var(--nav); color:#fff; padding:26px 18px; position:sticky; top:0; height:100vh; }
+        aside { background:var(--nav); color:#fff; padding:26px 18px; position:sticky; top:0; height:100vh; display:flex; flex-direction:column; overflow-y:auto; }
         .brand { display:flex; gap:12px; align-items:center; margin:0 8px 30px; }
         .brand-mark { width:38px; height:38px; border-radius:11px; display:grid; place-items:center; background:#e6fbf7; color:var(--accent-dark); font-weight:800; }
         .brand strong { display:block; font-size:17px; }
@@ -520,7 +565,12 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
         nav { display:grid; gap:7px; }
         nav button { border:0; border-radius:10px; padding:11px 12px; background:transparent; color:#dbe5ec; text-align:left; }
         nav button:hover,nav button.active { background:#203b52; color:#fff; }
-        .aside-foot { position:absolute; left:18px; right:18px; bottom:22px; color:#aebcca; font-size:12px; }
+        .special-numbers { margin-top:auto; padding-top:24px; }
+        .special-numbers h2 { border-top:1px solid #3b5062; padding-top:14px; margin:0 0 8px; font-size:15px; }
+        .special-numbers dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 10px; margin:0; font-size:13px; }
+        .special-numbers dt { font-weight:650; font-variant-numeric:tabular-nums; }
+        .special-numbers dd { margin:0; color:#dbe5ec; }
+        .aside-foot { margin-top:18px; color:#aebcca; font-size:12px; }
         .aside-foot a { color:#dbe5ec; }
         main { padding:34px clamp(20px,4vw,58px) 60px; max-width:1500px; width:100%; }
         .topline { display:flex; justify-content:space-between; gap:20px; align-items:flex-start; margin-bottom:28px; }
@@ -612,6 +662,15 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
         .mt18 { margin-top:18px; }
         .mb18 { margin-bottom:18px; }
         @media (max-width:900px) { .shell{grid-template-columns:1fr}.grid.two,.recording-bar,.planning-grid{grid-template-columns:1fr}aside{position:static;height:auto;padding:14px}.brand{margin:0 4px 12px}nav{grid-template-columns:repeat(5,minmax(105px,1fr));overflow-x:auto}nav button{text-align:center;padding:9px 5px;font-size:13px}.aside-foot{display:none}main{padding:24px 16px 50px}.field-row,.tree-node,.tree-decision,.tree-route-row{grid-template-columns:1fr}.tree-node-controls{justify-content:flex-start;flex-wrap:wrap}.tree-decision-center{text-align:left}.topline{display:block}.topline form{margin-top:12px}.announcement-head,.preset-head{display:block}.announcement-status{justify-content:flex-start;margin-top:8px} }
+    .book-list { display:grid; gap:9px; margin:18px 0; }
+        .book-row { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; padding:14px; border:1px solid #d6e0e5; border-radius:12px; background:white; }
+        .book-row strong { min-width:140px; }
+        .book-row span { flex:1 1 190px; overflow-wrap:anywhere; }
+        .book-row button,.book-editor button[type=button] { padding:8px 12px; border:1px solid #cbd4db; border-radius:8px; background:white; color:var(--ink); cursor:pointer; }
+        .book-row button:hover,.book-editor button[type=button]:hover { background:#edf6f6; }
+        .book-editor { padding:18px; border:1px solid #cbd4db; border-radius:12px; background:white; }
+        .book-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr)); gap:15px; margin:14px 0; align-items:end; }
+        .book-editor [hidden] {display:none!important}
     </style>
 </head>
 <body>
@@ -638,10 +697,25 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
             <button type="button" data-page="overview" class="active">Übersicht</button>
             <button type="button" data-page="times">Zeiten</button>
             <button type="button" data-page="calltree">Anrufsbaum</button>
+            <button type="button" data-page="phones">Nebenstellen</button>
+            <button type="button" data-page="lines">Eingangsrufnummern</button>
             <?php if (is_array($state['routing_policy'] ?? null)): ?><button type="button" data-page="routing">Rufgruppen</button><?php endif; ?>
             <button type="button" data-page="prompts">Ansagen</button>
             <button type="button" data-page="override">Sonderansage</button>
         </nav>
+        <section class="special-numbers" aria-labelledby="special-numbers-title">
+            <h2 id="special-numbers-title">Sonderrufnummern</h2>
+            <dl>
+                <dt>777</dt><dd>Ansagenverwaltung</dd>
+                <dt>8800</dt><dd>Praxiseingang mit Zeitregeln</dd>
+                <dt>8801</dt><dd>Klassisches Telefonmenü</dd>
+                <dt>8802</dt><dd><?= ($state['contact']['contact_mode'] ?? 'queue') === 'callback' ? 'Kurze Rückrufaufnahme' : 'Praxiswarteschlange' ?></dd>
+                <dt>8803</dt><dd>Praxiswarteschlange mit hoher Priorität</dd>
+                <dt>8804</dt><dd>Fachstellenruf (ROT)</dd>
+                <dt>8805</dt><dd>Wartemusik-Hörprobe<?= empty($state['hold_music']['installed']) ? ' (nicht installiert)' : '' ?></dd>
+                <dt>ab 8810</dt><dd>KI-Nebenstellen<?= empty($state['assistant']['configured']) ? ' (nicht eingerichtet)' : '' ?></dd>
+            </dl>
+        </section>
         <div class="aside-foot">Kienzlefon <?= h($productVersion) ?><br><a href="<?= h($productUrl) ?>"><?= h($productName) ?></a> · von <?= h($productAuthor) ?></div>
     </aside>
     <main>
@@ -658,7 +732,10 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
             </div>
             <div class="grid two">
                 <div class="card"><div class="status"><span class="status-dot"></span><div><strong>Ansagen bereit</strong><div class="muted">Automatische Erzeugung: <?= ($state['tts']['engine'] ?? 'kokoro') === 'qwen' ? 'Qwen3-TTS · ' . h($qwenVoiceLabels[$state['tts']['qwen_voice'] ?? ''] ?? ($state['tts']['qwen_voice'] ?? '')) : (($state['tts']['engine'] ?? 'kokoro') === 'kokoro' ? 'Kokoro · Thorsten' : (($state['tts']['engine'] ?? 'kokoro') === 'google' ? 'Google Cloud TTS · Chirp 3 HD' : 'Piper')) ?></div></div></div></div>
-                <div class="card"><div class="muted">Erreichbarkeit</div><div class="metric"><?= h(($state['network']['listen'] ?? '') . ':' . ($state['network']['port'] ?? '')) ?></div><span class="badge"><?= !empty($state['auth_required']) ? 'Kennwortschutz' : 'Ohne Kennwort' ?></span></div>
+                <div class="card"><div class="muted">Erreichbarkeit</div><div class="metric"><?= h(($state['network']['listen'] ?? '') . ':' . ($state['network']['port'] ?? '')) ?></div>
+                    <span class="badge"><?= $authRequired ? 'Kennwortschutz' : 'Ohne Kennwort' ?></span>
+                    <?php if (!$authRequired): ?><p class="hint">Jeder mit Zugriff kann die Anlage vollständig verwalten, SIP-Passwörter anzeigen und T2med verbinden.</p><?php endif; ?>
+                </div>
                 <div class="card"><div class="muted">Konfigurierbare Ansagetexte</div><div class="metric"><?= count($state['prompts'] ?? []) ?></div></div>
                 <div class="card"><div class="muted">Aufnahmefähige Nebenstellen</div><div class="metric"><?= count($state['extensions'] ?? []) ?></div></div>
             </div>
@@ -674,6 +751,90 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                 <p class="muted">Der KI-Assistent kann erst eingeschaltet werden, nachdem die technische KI-Anbindung eingerichtet wurde.</p>
                 <?php endif; ?>
             </div>
+            <?php $link = $state['control_link'] ?? null;
+            if (isset($link['error'])): ?><p><?= h($link['error']) ?></p>
+            <?php elseif (is_array($link)): $net = $link['options'];
+                $labels = ['directory'=>'Nebenstellenübersicht', 'read'=>'Gespräche lesen', 'dial'=>'Wählen',
+                    'transfer'=>'Vermitteln', 'routing'=>'Rufgruppen schalten', 'live'=>'Live-Zähler',
+                    'statistics'=>'Anrufstatistik'];
+                $linkChecks = static function (array $checked, array $choices) use ($labels): void {
+                    foreach ($choices as $id): ?>
+                    <label class="check"><input type="checkbox" data-right="<?= h($id) ?>" <?= in_array($id, $checked, true) ? 'checked' : '' ?>> <?= h($labels[$id]) ?></label>
+                <?php endforeach; }; ?>
+            <section class="card mt18" id="control-link">
+                <h3>T2med · Control v2</h3>
+                <button class="button secondary" type="button" id="link-refresh">Zugänge aktualisieren</button>
+                <p>Anlage <?= h($link['pbx_id']) ?> · <?= $link['ready'] ? 'Netzwerkbindung bestätigt' : 'Netzwerkbindung ausstehend' ?></p>
+                <details <?= !$net ? 'open' : '' ?>><summary>Netzwerkschnittstelle und Quell-IP</summary>
+                    <form id="link-network" class="mt18">
+                        <label>Lokale Bind-IP<select name="bind">
+                        <?php foreach ($link['interfaces'] as $ip => $name): ?>
+                            <option value="<?= h($ip) ?>" <?= $ip === ($net['bind'] ?? '') ? 'selected' : '' ?>><?= h($name . ' · ' . $ip) ?></option>
+                        <?php endforeach; ?>
+                        </select></label>
+                        <label>Erlaubte Quell-IP der Middleware<input required name="source" value="<?= h($net['source'] ?? '127.0.0.1') ?>"></label>
+                        <label>Port<input type="number" min="1024" max="65535" required name="port" value="<?= (int)($net['port'] ?? 8767) ?>"></label>
+                        <label class="check"><input name="tls" type="checkbox" <?= !empty($net['tls']) ? 'checked' : '' ?>> TLS verschlüsselt die Verbindung. Außerhalb von Loopback ist TLS erforderlich.</label>
+                        <button class="button secondary" type="submit">Netzwerkbindung speichern</button>
+                    </form>
+                </details>
+                <?php if ($net): ?>
+                <p><?= h(($net['tls'] ? 'HTTPS' : 'HTTP lokal') . ' · ' . $net['bind'] . ' · Port ' . $net['port'] . ' · Quelle ' . $net['source']) ?></p>
+                <?php if ($net['fingerprint']): ?><p>SHA-256 des Zertifikats<br><code style="overflow-wrap:anywhere"><?= h($net['fingerprint']) ?></code></p><?php endif; ?>
+                <details><summary>Neue Middleware verbinden</summary>
+                    <form id="link-invite"><p>Freigaben für die neue Installation auswählen. Ein neuer Code ersetzt den vorherigen unbenutzten Code.</p>
+                    <?php $linkChecks(array_keys($labels), array_keys($labels)); ?>
+                    <label class="check"><input type="checkbox" name="directory_allowed" checked> App-Telefonie für alle aktuellen und künftigen Nebenstellen erlauben</label>
+                    <button class="button" type="submit">Einmalcode erzeugen</button></form>
+                </details>
+                <?php foreach ($link['entries'] as $entry):
+                    $active = ($entry['phone_access']['mode'] ?? '') === 'directory'; ?>
+                <details class="mt18" <?= $entry['pending'] ? 'open' : '' ?>>
+                    <summary><?= h($entry['installation_id']) ?> · <?= $entry['enabled'] ? 'Freigegeben' : 'Gesperrt' ?> · <?= count($entry['pending']) ?> offen</summary>
+                    <form class="link-account" data-installation="<?= h($entry['installation_id']) ?>" data-revision="<?= h($entry['revision']) ?>">
+                    <p>Letzte bestätigte Verbindungsprüfung · <?= $entry['checked_at'] ? h(date('d.m.Y H:i:s', $entry['checked_at'])) : 'noch ausstehend' ?></p>
+                    <fieldset data-scopes><legend>Freigaben der Installation</legend><?php $linkChecks($entry['permissions'], array_keys($labels)); ?></fieldset>
+                    <label class="check"><input type="checkbox" name="directory_allowed" <?= !empty($entry['directory_allowed']) ? 'checked' : '' ?>> App-Telefonie für alle aktuellen und künftigen Nebenstellen erlauben</label>
+                    <p class="hint"><?= empty($entry['enabled']) || empty($entry['phone_access']['permissions']) ?
+                        'App-Telefonie gesperrt.' :
+                        ($active ? 'Telefonwahl nach Nebenstellennummer.' :
+                         'Telefonwahl ausstehend. In der Middleware die Verbindung prüfen und die Umstellung bestätigen.') ?></p>
+                    <?php if (!empty($entry['routing_requested'])): ?>
+                    <details <?= $entry['pending'] ? 'open' : '' ?>><summary>Separate Schaltrechte für Rufgruppen</summary>
+                    <?php foreach ($entry['routing_requested'] as $key): ?>
+                    <label class="check"><input type="checkbox" data-routing-grant="<?= h($key) ?>"
+                        <?= in_array($key, $entry['routing_approved'], true) ? 'checked' : '' ?>> <?= h($key) ?></label>
+                    <?php endforeach; ?>
+                    </details>
+                    <?php endif; ?>
+                    <button class="button" value="approve">Freigaben speichern</button>
+                    <button class="button secondary" value="<?= $entry['enabled'] ? 'block' : 'unblock' ?>"><?= $entry['enabled'] ? 'Sperren' : 'Entsperren' ?></button>
+                    <button class="button secondary" value="revoke">Zugang widerrufen</button>
+                    <?php if ($link['legacy'] && $entry['enabled']): ?>
+                    <button class="button secondary" value="retire">Alte Middleware-Zugänge stilllegen</button>
+                    <?php endif; ?>
+                    </form>
+                </details>
+                <?php endforeach; endif; ?>
+            </section>
+            <?php endif; ?>
+            <?php if (is_array($state['commander'] ?? null)): $commander = $state['commander']; ?>
+            <form class="card mt18" id="commander-settings" method="post">
+                <h3>Kienzledoku-Commander</h3>
+                <div class="field"><label class="checkbox"><input type="checkbox" id="commander-enabled" <?= $commander['enabled'] ? 'checked' : '' ?>>Commander für die Spracherkennung verwenden</label></div>
+                <div class="planning-grid">
+                    <div class="field"><label for="commander-ip">IP-Adresse des Commanders</label>
+                        <input type="text" id="commander-ip" value="<?= h($commander['ip']) ?>" spellcheck="false" autocapitalize="none"></div>
+                    <div class="field"><label for="commander-token">Bearer-Token (optional)</label>
+                        <input type="password" id="commander-token" autocomplete="new-password" aria-describedby="commander-token-hint">
+                        <span class="hint" id="commander-token-hint">Leer lassen, um den Token der gewählten IP beizubehalten.</span></div>
+                </div>
+                <?php if ($commander['token_set']): ?>
+                <div class="field"><label class="checkbox"><input type="checkbox" id="commander-remove-token">Gespeicherten Token für <?= h($commander['ip']) ?> entfernen</label></div>
+                <?php endif; ?>
+                <button class="button" type="submit">Commander-Einstellungen speichern</button>
+            </form>
+            <?php endif; ?>
             <div class="card mt18">
                 <h3>Wartemusik</h3>
                 <p class="muted">Installationsstatus: <strong><?= !empty($state['hold_music']['installed']) ? 'installiert' : 'nicht installiert' ?></strong><?= !empty($state['hold_music']['preview_extension']) ? ' · interne Hörprobe ' . h($state['hold_music']['preview_extension']) : '' ?></p>
@@ -723,6 +884,26 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
             <?php $treeIndex = 3; foreach ($treeGroups as $groupLabel => $names): if ($groupLabel === 'Eingang') continue; ?>
             <div class="tree-stage">
                 <h3><?= h((string)$treeIndex) ?> · <?= h($groupLabel) ?></h3>
+                <?php if ($groupLabel === 'Persönlicher Praxiskontakt' && isset($state['contact'])): $contact = $state['contact']; ?>
+                <div id="contact-settings">
+                    <p class="hint">Gilt für die Praxistaste, bei fehlender Auswahl während der Telefonzeiten sowie für 8802 und direkte Eingänge zur normalen Warteschlange. Hohe Priorität, Apotheken und ROT bleiben ausgenommen.</p>
+                    <label>Ziel für persönlichen Kontakt
+                        <select id="contact-mode">
+                            <option value="queue">Warteschlange</option>
+                            <option value="callback" <?= $contact['contact_mode'] === 'callback' ? 'selected' : '' ?>>Ausschließlich kurze Rückrufaufnahme</option>
+                        </select>
+                    </label>
+                    <fieldset id="contact-limits"><legend>Automatisch zur Rückrufaufnahme wechseln</legend>
+                        <label class="checkbox"><input type="checkbox" id="contact-limit-on" <?= $contact['callback_limit_enabled'] ? 'checked' : '' ?>>Bei voller Warteschlange</label>
+                        <label>Maximale Anzahl Wartender<input type="number" id="contact-limit" min="1" max="99" required value="<?= (int)$contact['callback_limit'] ?>"></label>
+                        <p class="hint">Die Grenze muss unter dem technischen Maximum liegen. Bereits Wartende behalten ihren Platz.</p>
+                        <label class="checkbox"><input type="checkbox" id="contact-timeout-on" <?= $contact['callback_timeout_enabled'] ? 'checked' : '' ?>>Nach Ablauf der Wartezeit</label>
+                        <label>Wartezeit in Sekunden<input type="number" id="contact-timeout" min="1" max="86400" required value="<?= (int)$contact['callback_timeout'] ?>"></label>
+                    </fieldset>
+                    <label class="checkbox"><input type="checkbox" id="contact-empty" <?= $contact['callback_without_message'] ? 'checked' : '' ?>>Auch ohne Nachricht wird ein Rückruf erzeugt</label>
+                    <p class="hint">Dafür muss eine Rückrufnummer vorliegen. Die ausführliche Rückrufbitte im Untermenü bleibt verfügbar.</p>
+                </div>
+                <?php endif; ?>
                 <?php $sortable = $groupLabel === 'Klassisches Hauptmenü'; ?>
                 <?php if ($sortable): ?><p>Ansagen mit der Maus ziehen oder mit den Pfeilen verschieben.</p><div data-sort-list="menu_order"><?php endif; ?>
                 <?php foreach ($names as $name): if (!isset($sourcesByName[$name])) continue; $source = $sourcesByName[$name]; $mode = (string)($source['mode'] ?? 'immer'); ?>
@@ -746,7 +927,7 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                 </details>
                 <details open><summary>Tasten und Ziele</summary><div class="details-body tree-route">
                     <?php $keySections = [
-                        'Hauptmenü' => ['ki' => 'KI-Assistent', 'praxis' => 'Praxiswarteschlange',
+                        'Hauptmenü' => ['ki' => 'KI-Assistent', 'praxis' => 'Persönlicher Praxiskontakt',
                             'rezept' => 'Rezept', 'ueberweisung' => 'Überweisung', 'termin' => 'Termin',
                             'weitere' => 'Rückruf oder sonstiges Anliegen', 'oeffnungszeiten' => 'Öffnungszeiten',
                             'apotheke' => 'Apotheke', 'rot' => 'ROT'],
@@ -761,31 +942,27 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                         <input data-ivr-key="<?= h($key) ?>" maxlength="1" pattern="[0-9*#]?" size="2" value="<?= h($state['ivr_keys'][$key]) ?>">
                     </label>
                     <?php endforeach; endforeach; ?>
-                    <div class="tree-route-row"><strong>Keine Taste</strong><span>Bei offenen Telefonzeiten folgt die Praxiswarteschlange, sonst die Nachrichtenaufnahme.</span></div>
+                    <div class="tree-route-row"><strong>Keine Taste</strong><span>Nach zwei Durchläufen folgt während der Telefonzeiten der persönliche Praxiskontakt, sonst die Nachrichtenaufnahme.</span></div>
                 </div></details>
                 <?php endif; ?>
             </div>
             <?php $treeIndex++; endforeach; ?>
         </section>
 
+        <?php foreach (['phones' => ['Nebenstellen', 'Nebenstelle'], 'lines' => ['Eingangsrufnummern', 'Rufnummer']] as $key => $labels): ?>
+        <section id="page-<?= h($key) ?>" class="page">
+            <div class="toolbar"><h2><?= h($labels[0]) ?></h2>
+                <button class="button" type="button" id="new-<?= h($key) ?>"><?= h($labels[1]) ?> anlegen</button>
+            </div>
+            <div id="list-<?= h($key) ?>" class="book-list"></div>
+            <form hidden class="book-editor" id="edit-<?= h($key) ?>" autocomplete="off"></form>
+        </section>
+        <?php endforeach; ?>
         <?php if (is_array($state['routing_policy'] ?? null)): $policy = $state['routing_policy']; ?>
         <section id="page-routing" class="page" aria-labelledby="routing-title">
             <div class="toolbar"><div><h2 id="routing-title">Rufgruppen</h2><p class="muted">Grundeinstellungen und Rechte für Normal und ROT.</p></div><button class="button" type="button" id="save-routing-policy">Rufgruppen speichern</button></div>
             <label class="checkbox"><input type="checkbox" id="routing-remote" <?= !empty($policy['remote_enabled']) ? 'checked' : '' ?>> Änderungen aus App und Middleware erlauben</label>
-            <fieldset><legend>Arbeitsplätze der angebundenen Praxis</legend>
-                <label><input type="radio" name="routing-workplaces" value="all" <?= ($policy['workplace_mode'] ?? 'all') === 'all' ? 'checked' : '' ?>> Alle Arbeitsplätze (Standard)</label>
-                <label><input type="radio" name="routing-workplaces" value="selected" <?= ($policy['workplace_mode'] ?? 'all') === 'selected' ? 'checked' : '' ?>> Nur ausgewählte Arbeitsplätze</label>
-                <div id="routing-workplace-list" <?= ($policy['workplace_mode'] ?? 'all') === 'all' ? 'hidden' : '' ?>>
-                    <label for="routing-workplace-ids">Platz-IDs (mit Komma oder Zeilenumbruch trennen)</label>
-                    <textarea id="routing-workplace-ids" rows="2"><?= h(implode(", ", $policy['workplace_ids'] ?? [])) ?></textarea>
-                    <p class="hint">Eine leere Auswahl sperrt alle Arbeitsplätze.</p>
-                </div>
-                <?php if (empty($policy['writing_access'])): ?>
-                <p class="hint">Für die Praxis ist kein nutzbarer Schaltzugang eingerichtet. Die Kopplung mit der Middleware benötigt einen eigenen Rufgruppenschlüssel.</p>
-                <?php else: foreach ($policy['writing_access'] as $access => $places): ?>
-                <p class="hint">Dienstzugang <?= h((string)$access) ?>: <?= h($places === null ? 'alle authentifizierten Praxisarbeitsplätze' : implode(', ', $places)) ?></p>
-                <?php endforeach; endif; ?>
-            </fieldset>
+            <p class="hint">Für die Fernsteuerung gelten zusätzlich die Schaltrechte unter „T2med · Control v2“. Die Telefonwahl bleibt davon unabhängig.</p>
             <?php foreach (($policy['members'] ?? []) as $extension => $routes): ?>
                 <details><summary><?= h($policy['labels'][$extension] ?? 'Telefon') ?> <?= h((string)$extension) ?></summary>
                     <div class="details-body planning-grid">
@@ -799,7 +976,7 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                             <?php $live = $state['routing_participation'] ?? null;
                             if ($live !== null): $present = in_array((string)$extension, $live['members'][$route] ?? [], true); ?>
                                 <p>Zuletzt bestätigte Teilnahme: <strong><?= $present ? 'aktiv' : 'inaktiv' ?></strong>
-                                <button type="button" class="button secondary small" data-local-member="<?= $present ? '0' : '1' ?>" data-revision="<?= h($live['revision']) ?>"
+                                <button type="button" class="button secondary small" data-local-member="<?= $present ? '0' : '1' ?>"
                                     <?= empty($member['eligible']) || ($present && count($live['members'][$route]) === 1) ? 'disabled' : '' ?>><?= $present ? 'Jetzt abmelden' : 'Jetzt anmelden' ?></button></p>
                             <?php endif; ?>
                             <?php if ($route === 'normal'): ?><label>Rufstufe <input type="number" min="0" max="1000" required data-routing-key="penalty" value="<?= h((string)$member['penalty']) ?>"></label><?php endif; ?>
@@ -969,16 +1146,230 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
 <div id="flash" class="flash" role="status" aria-live="polite"><strong id="flash-title"></strong><div id="flash-detail"></div></div>
 <script nonce="<?= h($nonce) ?>">
 const csrf = <?= json_encode($csrf, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-const configHash = <?= json_encode($state['config_hash'] ?? '', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 const overridePresets = <?= json_encode($state['override_presets'] ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-const initialTtsEngine = <?= json_encode($state['tts']['engine'] ?? 'kokoro', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
-const initialQwenVoice = <?= json_encode($state['tts']['qwen_voice'] ?? 'ryan', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 const terminalCodes = new Set(['einstellungen_aktuell','ansagen_aktuell','ansagenerzeugung_fehlgeschlagen','aufnahme_gespeichert','aufnahme_verworfen','nebenstelle_nicht_erreichbar','vorlage_gespeichert','vorlage_geloescht','auftrag_abgelehnt']);
 let selectedManualPreset = '';
 let editingPresetId = '';
 const flash = document.getElementById('flash');
 function showFlash(title, detail = '', error = false) { document.getElementById('flash-title').textContent = title; document.getElementById('flash-detail').textContent = detail; flash.classList.toggle('error', error); flash.classList.add('show'); }
-function page(name) { document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === 'page-' + name)); document.querySelectorAll('nav button').forEach(el => el.classList.toggle('active', el.dataset.page === name)); location.hash = name; }
+let directory;
+let bookRequest = 0;
+const routeLabels = {entry:'Normaler Eingang', queue:<?= ($state['contact']['contact_mode'] ?? 'queue') === 'callback' ? "'Praxiskontakt · kurze Rückrufaufnahme'" : "'Warteschlange'" ?>, priority:'Warteschlange mit hoher Priorität', red:'ROT', extension:'Nebenstelle'};
+
+function makeElement(tag, text = '', className = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = className;
+    return node;
+}
+
+function bookButton(label, action) {
+    const button = makeElement('button', label);
+    button.type = 'button';
+    button.addEventListener('click', () => safely(action));
+    return button;
+}
+
+// Compare with what this form actually displayed, including dynamic editors.
+// A list (one day's time ranges or the menu order) is a single editable value.
+function changes(before, after) {
+    const changed = {};
+    for (const [key, value] of Object.entries(after)) {
+        if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+            const nested = changes(before[key] ?? {}, value);
+            if (Object.keys(nested).length) changed[key] = nested;
+        } else if (JSON.stringify(value) !== JSON.stringify(before[key])) {
+            changed[key] = value;
+        }
+    }
+    return changed;
+}
+
+function saveChanged(delta, action = 'save', identifiers = {}) {
+    if (!Object.keys(delta).length) return showFlash('Keine Änderungen');
+    return queue({action, ...identifiers, ...delta});
+}
+
+function submitBook(action, data) {
+    return queue({action, ...data});
+}
+
+function editBook(key, row = {}) {
+    const form = document.getElementById('edit-' + key);
+    const isPhone = key === 'phones';
+    const title = isPhone ? 'Nebenstelle' : 'Eingangsrufnummer';
+    const creating = isPhone ? !row.extension : !row.id;
+    const fields = makeElement('div', '', 'book-fields');
+    form.replaceChildren(makeElement('h3', title + (creating ? ' anlegen' : ' bearbeiten')), fields);
+    function field(name, label, type = 'text', initial = '') {
+        const container = makeElement('label', label, 'field');
+        const options = typeof type === 'object';
+        const el = makeElement(options ? 'select' : 'input');
+        el.name = name;
+        if (options) {
+            Object.entries(type).forEach(([value, name]) => el.add(new Option(name, value)));
+        } else {
+            el.type = type;
+            if (type === 'password') el.autocomplete = 'new-password';
+        }
+        if (type === 'checkbox') {
+            container.className = 'checkbox';
+            el.checked = row[name] === true;
+            container.prepend(el);
+        } else {
+            el.value = row[name] ?? initial;
+            container.append(el);
+        }
+        fields.append(container);
+        return el;
+    }
+    const input = form.elements;
+    if (isPhone) {
+        const ext = field('extension', 'Nebenstellennummer');
+        ext.readOnly = !creating;
+        ext.required = true;
+        if (creating) ext.pattern = '[1-9][0-9]{2,3}';
+        field('label', 'Name').required = true;
+        const kind = field('kind', 'Telefon', {sip:'SIP-Telefon',external:'Externes Telefon'}, 'sip');
+        const mobile = field('mobile', 'Externe Zielrufnummer');
+        const numbers = {'':'Praxis-Standard'};
+        directory.lines.filter(line => line.outbound).forEach(line => numbers[line.id] = line.did);
+        field('caller_id', 'Absenderrufnummer', numbers);
+        const reset = field('reset_password', 'Neues SIP-Passwort erzeugen', 'checkbox');
+        let password;
+        if (!creating && row.kind === 'sip') {
+            password = field('password', 'SIP-Passwort', 'password');
+            password.readOnly = true;
+            const revision = directory.revision;
+            const reveal = bookButton('Anzeigen', async () => {
+                if (password.type === 'text') {
+                    password.type = 'password';
+                    password.value = '';
+                    reveal.textContent = 'Anzeigen';
+                    return;
+                }
+                reveal.disabled = true;
+                try {
+                    const response = await fetch('?api=sip-password', {
+                        method:'POST', credentials:'same-origin', cache:'no-store',
+                        headers:{'X-CSRF-Token':csrf}, body:new URLSearchParams({extension:row.extension, revision})
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.error || 'SIP-Passwort nicht verfügbar');
+                    if (!password.isConnected || form.hidden || kind.value !== 'sip') return;
+                    password.value = result.password;
+                    password.type = 'text';
+                    reveal.textContent = 'Verbergen';
+                } finally {
+                    reveal.disabled = false;
+                }
+            });
+            password.parentElement.append(reveal);
+        }
+        kind.onchange = () => {
+            mobile.required = kind.value === 'external';
+            mobile.parentElement.hidden = !mobile.required;
+            reset.parentElement.hidden = creating || row.kind !== 'sip' || mobile.required;
+            if (password) password.parentElement.hidden = mobile.required;
+        };
+        kind.onchange();
+    } else {
+        field('did', 'Eingangsrufnummer').required = true;
+        const route = field('route', 'Ziel', routeLabels, 'entry');
+        const select = field('extension', 'Zielnebenstelle', Object.fromEntries(
+            directory.phones.map(p => [p.extension, p.extension + ' · ' + p.label])));
+        route.onchange = () => {
+            select.parentElement.hidden = route.value !== 'extension';
+            select.required = !select.parentElement.hidden;
+        };
+        route.onchange();
+        field('user', 'SIP-Anmeldename').required = !row.main;
+        field('domain', 'SIP-Server').required = !row.main;
+        field('password', creating ? 'SIP-Passwort' : 'SIP-Passwort (leer zum Beibehalten)', 'password');
+        field('outbound_proxy', 'Outbound-Proxy (optional)');
+        const lifetime = field('expiration', 'Registrierungsdauer in Sekunden', 'number', 300);
+        lifetime.min = 1;
+        lifetime.max = 86400;
+        lifetime.required = true;
+        field('outbound', 'Als Absenderrufnummer freigeben', 'checkbox');
+        field('clear_password', 'Leeres SIP-Passwort verwenden (Telekom)', 'checkbox').onchange = e => {
+            input.password.disabled = e.target.checked;
+            if (e.target.checked) input.password.value = '';
+        };
+    }
+    const save = makeElement('button', 'Speichern', 'button');
+    save.type = 'submit';
+    form.append(save, document.createTextNode(' '), bookButton('Abbrechen', () => {
+        form.hidden = true;
+        form.replaceChildren();
+    }));
+    const read = () => isPhone ? {
+        label:input.label.value.trim(), kind:input.kind.value,
+        mobile:input.kind.value === 'external' ? input.mobile.value.trim() : '',
+        caller_id:input.caller_id.value,
+        reset_password:input.kind.value === 'sip' && input.reset_password.checked
+    } : {
+        did:input.did.value.trim(), user:input.user.value.trim(),
+        password:input.password.value, clear_password:input.clear_password.checked,
+        domain:input.domain.value.trim(), outbound_proxy:input.outbound_proxy.value.trim(),
+        route:input.route.value, outbound:input.outbound.checked, expiration:Number(input.expiration.value),
+        extension:input.route.value === 'extension' ? input.extension.value : ''
+    };
+    const initial = read();
+    form.onsubmit = event => {
+        event.preventDefault();
+        safely(async () => {
+            const values = read();
+            const delta = creating ? values : changes(initial, values);
+            if (!creating && !Object.keys(delta).length) return showFlash('Keine Änderungen');
+            if (isPhone) {
+                if ((values.reset_password || (!creating && values.kind !== row.kind)) &&
+                    !confirm('Der bisherige Telefonzugang wird ersetzt. Fortfahren?')) return;
+                await submitBook('save_phone', {phone:{extension:input.extension.value.trim(), create:creating, ...delta}});
+            } else {
+                await submitBook('save_line', {line:{id:row.id || '', ...delta}});
+            }
+        });
+    };
+    form.hidden = false;
+    form.querySelector('input:not([readonly])').focus();
+    form.scrollIntoView({block:'nearest'});
+}
+
+async function showBook(key) {
+    const request = ++bookRequest;
+    const editor = document.getElementById('edit-' + key);
+    editor.hidden = true;
+    editor.replaceChildren();
+    const create = document.getElementById('new-' + key);
+    create.disabled = true;
+    const response = await fetch('?api=telefonie', {credentials:'same-origin', cache:'no-store'});
+    const result = await response.json();
+    if (request !== bookRequest) return;
+    if (!response.ok) throw new Error(result.error || 'Telefonie nicht verfügbar');
+    directory = result;
+    const list = document.getElementById('list-' + key);
+    list.replaceChildren();
+    create.disabled = false;
+    create.onclick = () => editBook(key);
+    const phone = key === 'phones';
+    for (const row of directory[key]) {
+        const number = phone ? row.extension : row.did;
+        const label = phone ? row.extension + ' · ' + row.label : row.did + (row.main ? ' · Hauptnummer' : '');
+        const info = phone ? (row.kind === 'sip' ? 'SIP-Telefon' : 'Extern · ' + row.mobile)
+            : routeLabels[row.route] + (row.extension ? ' ' + row.extension : '');
+        const item = makeElement('div', '', 'book-row');
+        item.append(makeElement('strong', label), makeElement('span', info), bookButton('Bearbeiten', () => editBook(key, row)));
+        if (!row.main) item.append(bookButton('Entfernen', async () => {
+            if (!confirm(label + ' wirklich entfernen?')) return;
+            if (phone) await submitBook('delete_phone', {extension:number});
+            else await submitBook('delete_line', {line_id:row.id});
+        }));
+        list.append(item);
+    }
+}
+
+function page(name) { if (name === "phones" || name === "lines") safely(() => showBook(name)); document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === 'page-' + name)); document.querySelectorAll('nav button').forEach(el => el.classList.toggle('active', el.dataset.page === name)); location.hash = name; }
 document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => page(button.dataset.page)));
 document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => page(button.dataset.go)));
 if (location.hash) page(location.hash.slice(1));
@@ -988,39 +1379,69 @@ document.querySelectorAll('.reset-check').forEach(button => button.addEventListe
 document.querySelectorAll('.reset-textarea').forEach(button => button.addEventListener('click', () => { const input = button.parentElement.querySelector('textarea'); input.value = input.dataset.default || ''; }));
 document.querySelectorAll('.reset-select').forEach(button => button.addEventListener('click', () => { const input = button.parentElement.querySelector('select'); input.value = input.dataset.default || ''; }));
 function splitRanges(value) { return value.split(',').map(item => item.trim()).filter(Boolean); }
-async function queue(payload) { const response = await fetch('?api=job', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(payload)}); const value = await response.json(); if (!response.ok || !value.ok) throw new Error(value.error || 'Auftrag konnte nicht gestartet werden.'); showFlash('Auftrag angenommen', 'Der sichere Dienst verarbeitet die Änderung.'); await poll(value.job_id, payload.action); }
+async function queue(payload) { const response = await fetch('?api=job', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify(payload)}); const value = await response.json(); if (!response.ok || !value.ok) throw new Error(value.error || 'Auftrag konnte nicht gestartet werden.'); showFlash('Auftrag angenommen', 'Der sichere Dienst verarbeitet die Änderung.'); const done = await poll(value.job_id, payload.action);
+    if (value.invite && done === 'einstellungen_aktuell') {
+        window.prompt('Einmalcode für den T2med-Installer. Jetzt kopieren, zehn Minuten gültig.', value.invite);
+    }
+}
 async function poll(job, action) { for (;;) { await new Promise(resolve => setTimeout(resolve, 900)); const response = await fetch('?api=status&job=' + encodeURIComponent(job), {cache:'no-store'}); const value = await response.json(); if (!value.status) continue; const status = value.status; showFlash(status.label || status.code, status.detail || '', ['ansagenerzeugung_fehlgeschlagen','aufnahme_verworfen','nebenstelle_nicht_erreichbar','auftrag_abgelehnt'].includes(status.code)); if (action === 'record_override_preset' && ['ansagen_aktuell','aufnahme_gespeichert'].includes(status.code)) continue; if (status.code === 'hoerprobe_bereit') {
     const audio = document.getElementById('google-sample');
     audio.src = '?api=audio&kind=google&name=' + encodeURIComponent(job);
     audio.hidden = false;
     audio.play().catch(() => {});
     return;
-} if (terminalCodes.has(status.code)) { if (['einstellungen_aktuell','ansagen_aktuell','aufnahme_gespeichert','vorlage_gespeichert','vorlage_geloescht'].includes(status.code)) setTimeout(() => location.reload(), 700); return; } } }
+} if (terminalCodes.has(status.code)) { if (['einstellungen_aktuell','ansagen_aktuell','aufnahme_gespeichert','vorlage_gespeichert','vorlage_geloescht'].includes(status.code)) setTimeout(() => location.reload(), 700); return status.code; } } }
 async function safely(task) { try { await task(); } catch (error) { showFlash('Vorgang nicht möglich', error instanceof Error ? error.message : String(error), true); } }
 function promptValues() { const prompts = {}; document.querySelectorAll('textarea[data-prompt]').forEach(input => prompts[input.dataset.prompt] = input.value); return prompts; }
 function promptModeValues() { const modes = {}; document.querySelectorAll('[data-prompt-mode]').forEach(input => modes[input.dataset.promptMode] = input.value); document.querySelectorAll('[data-prompt-enabled]').forEach(input => modes[input.dataset.promptEnabled] = input.checked ? 'immer' : 'deaktiviert'); return modes; }
 function sourceValues() { const sources = {}; document.querySelectorAll('[data-source]').forEach(input => sources[input.dataset.source] = input.value); return sources; }
 function ttsValues() { return {engine:document.getElementById('tts-engine').value, qwen_voice:document.getElementById('qwen-voice').value}; }
 function validatePromptTexts(prompts) { for (const [name, value] of Object.entries(prompts)) { if (name !== 'phone_hours' && !value.trim()) throw new Error('Ansagetexte dürfen nicht leer gespeichert werden. Deaktivieren Sie die Ansage ausdrücklich im Anrufsbaum.'); } }
-async function savePrompts() { const prompts = promptValues(); validatePromptTexts(prompts); const tts = ttsValues(); const activeTtsChanged = tts.engine !== initialTtsEngine || (tts.engine === 'qwen' && tts.qwen_voice !== initialQwenVoice); if (activeTtsChanged && !confirm('Modell oder Sprecher wurden geändert. Alle automatischen TTS-Ansagen werden neu erzeugt; manuelle Aufnahmen bleiben erhalten. Fortfahren?')) return; await queue({action:'save', config_hash:configHash, prompts, sources:sourceValues(), tts}); }
-async function saveCalltree() {
+const originalPrompts = {prompts:promptValues(), sources:sourceValues(), tts:ttsValues()};
+async function savePrompts() {
+    const tts = ttsValues();
+    const delta = changes(originalPrompts, {prompts:promptValues(), sources:sourceValues(), tts});
+    validatePromptTexts(delta.prompts ?? {});
+    const activeTtsChanged = delta.tts?.engine !== undefined ||
+        (tts.engine === 'qwen' && delta.tts?.qwen_voice !== undefined);
+    if (activeTtsChanged && !confirm('Modell oder Sprecher wurden geändert. Alle automatischen TTS-Ansagen werden neu erzeugt. Manuelle Aufnahmen bleiben erhalten. Fortfahren?')) return;
+    // Explicitly saving prompts also refreshes audio after a Google rate change.
+    await queue({action:'save', ...delta});
+}
+function calltreeValues() {
     const ivr_keys = Object.fromEntries([...document.querySelectorAll('[data-ivr-key]')].map(input => [input.dataset.ivrKey, input.value.trim()]));
     const orders = Object.fromEntries([...document.querySelectorAll('[data-sort-list]')].map(list =>
         [list.dataset.sortList, [...list.children].map(row => row.dataset.sortItem)]));
-    await queue({action:'save', config_hash:configHash, prompt_modes:promptModeValues(), ivr_keys, ...orders});
+    const el = key => document.getElementById('contact-' + key);
+    if (el('settings')) {
+        orders.contact = {contact_mode:el('mode').value, callback_limit_enabled:el('limit-on').checked,
+            callback_limit:Number(el('limit').value), callback_timeout_enabled:el('timeout-on').checked,
+            callback_timeout:Number(el('timeout').value), callback_without_message:el('empty').checked};
+    }
+    return {prompt_modes:promptModeValues(), ivr_keys, ...orders};
 }
-async function saveRoutingPolicy() {
+const originalTree = calltreeValues();
+function saveCalltree() {
+    if (document.getElementById('contact-settings') && (!document.getElementById('contact-limit').reportValidity()
+            || !document.getElementById('contact-timeout').reportValidity())) return;
+    return saveChanged(changes(originalTree, calltreeValues()));
+}
+function routingValues() {
     const members = {};
     for (const group of document.querySelectorAll('[data-routing-extension]')) {
         const {routingExtension, routingRoute} = group.dataset;
         const member = {penalty:0};
         for (const input of group.querySelectorAll('[data-routing-key]')) {
-            if (!input.checkValidity()) throw new Error('Die Rufstufe muss zwischen 0 und 1000 liegen.');
             member[input.dataset.routingKey] = input.type === 'number' ? input.valueAsNumber : input.checked;
         }
         members[routingExtension] ??= {};
         members[routingExtension][routingRoute] = member;
     }
+    return {remote_enabled:document.getElementById('routing-remote')?.checked, members};
+}
+const originalRouting = routingValues();
+function saveRoutingPolicy() {
+    if ([...document.querySelectorAll('[data-routing-key]')].some(input => !input.reportValidity())) return;
     const names = {};
     for (const input of document.querySelectorAll('[data-phone-name]')) {
         if (!input.value.trim()) throw new Error('Bitte einen Gerätenamen eingeben.');
@@ -1032,19 +1453,51 @@ async function saveRoutingPolicy() {
             names[input.dataset.phoneName] = name;
         }
     }
-    const mode = document.querySelector('input[name="routing-workplaces"]:checked').value;
-    const ids = document.getElementById('routing-workplace-ids').value.split(/[\s,]+/).filter(Boolean);
-    await queue({action:'save_routing_policy', config_hash:configHash, ...(Object.keys(names).length ? {names} : {}),
-        policy:{remote_enabled:document.getElementById('routing-remote').checked, workplace_mode:mode, workplace_ids:ids, members}});
+    const policy = changes(originalRouting, routingValues());
+    return saveChanged({...(Object.keys(names).length ? {names} : {}),
+        ...(Object.keys(policy).length ? {policy} : {})}, 'save_routing_policy');
 }
-async function saveAssistant() { await queue({action:'save', config_hash:configHash, assistant:{enabled:document.getElementById('assistant-enabled').checked}}); }
-async function saveHoldMusic() { await queue({action:'save', config_hash:configHash, hold_music:{mode:document.getElementById('hold-music-mode').value}}); }
+const originalMusic = document.getElementById('hold-music-mode')?.value;
+function saveAssistant() {
+    const input = document.getElementById('assistant-enabled');
+    return saveChanged(changes({assistant:{enabled:input.defaultChecked}}, {assistant:{enabled:input.checked}}));
+}
+function saveHoldMusic() {
+    return saveChanged(changes({hold_music:{mode:originalMusic}},
+        {hold_music:{mode:document.getElementById('hold-music-mode').value}}));
+}
 function overridePresetValues() { const priority = Number(document.getElementById('override-preset-priority').value); if (!Number.isInteger(priority)) throw new Error('Bitte geben Sie eine ganzzahlige Priorität ein.'); return {preset_id:editingPresetId, name:document.getElementById('override-preset-name').value, announcement:document.getElementById('override-text').value, active:document.getElementById('override-preset-active').checked, priority, valid_from:document.getElementById('override-preset-valid-from').value, expires_at:document.getElementById('override-preset-expiry').value, block_phone_hours:document.getElementById('override-preset-block').checked, position:document.getElementById('override-preset-position').value, source:document.getElementById('override-preset-source').value}; }
-async function saveOverride() { const source = document.getElementById('override-source').value; const override = {active:document.getElementById('override-active').checked, announcement:document.getElementById('override-text').value, expires_at:document.getElementById('override-expiry').value, block_phone_hours:document.getElementById('override-block').checked, position:document.getElementById('override-position').value}; if (source === 'manuell' && selectedManualPreset) override.manual_preset_id = selectedManualPreset; await queue({action:'save', config_hash:configHash, override, sources:{override:source}}); }
+function overrideValues() {
+    const source = document.getElementById('override-source').value;
+    const override = {
+        active:document.getElementById('override-active').checked,
+        announcement:document.getElementById('override-text').value,
+        expires_at:document.getElementById('override-expiry').value,
+        block_phone_hours:document.getElementById('override-block').checked,
+        position:document.getElementById('override-position').value
+    };
+    if (source === 'manuell' && selectedManualPreset) override.manual_preset_id = selectedManualPreset;
+    return {override, sources:{override:source}};
+}
+const originalOverride = overrideValues();
+function saveOverride() {
+    const delta = changes(originalOverride, overrideValues());
+    if (delta.override?.manual_preset_id) delta.sources = {override:'manuell'};
+    return saveChanged(delta);
+}
 function findPreset(id) { return overridePresets.find(item => item.id === id); }
 function loadPreset(id, source) { const preset = findPreset(id); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); document.getElementById('override-preset-name').value = preset.name; document.getElementById('override-text').value = preset.announcement; document.getElementById('override-preset-block').checked = Boolean(preset.block_phone_hours); document.getElementById('override-preset-position').value = preset.position || 'statt_begruessung'; document.getElementById('override-preset-active').checked = Boolean(preset.active); document.getElementById('override-preset-priority').value = String(preset.priority ?? 100); document.getElementById('override-preset-valid-from').value = preset.valid_from || ''; document.getElementById('override-preset-expiry').value = preset.expires_at || ''; const presetSource = document.getElementById('override-preset-source'); if (source === 'manuell') presetSource.querySelector('option[value="manuell"]').disabled = false; presetSource.value = source; const sourceSelect = document.getElementById('override-source'); if (source === 'manuell') { const manualOption = sourceSelect.querySelector('option[value="manuell"]'); manualOption.disabled = false; sourceSelect.value = 'manuell'; selectedManualPreset = id; } else { sourceSelect.value = 'tts'; selectedManualPreset = ''; } editingPresetId = id; window.scrollTo({top:document.getElementById('page-override').offsetTop, behavior:'smooth'}); showFlash('Planung geladen', source === 'manuell' ? 'Die WAV-Fassung ist für diesen Eintrag ausgewählt.' : 'Die TTS-Fassung ist für diesen Eintrag ausgewählt.'); }
-async function saveOverridePreset() { await queue({action:'save_override_preset', ...overridePresetValues()}); }
-async function recordOverridePreset(values = overridePresetValues()) { const extension = document.getElementById('override-record-extension').value; await queue({action:'record_override_preset', ...values, extension}); }
+function presetChanges() {
+    const {preset_id, ...values} = overridePresetValues();
+    return preset_id ? changes(findPreset(preset_id), values) : values;
+}
+function saveOverridePreset() {
+    return saveChanged(presetChanges(), 'save_override_preset', {preset_id:editingPresetId});
+}
+function recordOverridePreset(values = {preset_id:editingPresetId, ...presetChanges()}) {
+    const extension = document.getElementById('override-record-extension').value;
+    return queue({action:'record_override_preset', ...values, extension});
+}
 for (const list of document.querySelectorAll('[data-sort-list]')) {
     let moving = null;
     list.addEventListener('dragstart', event => {
@@ -1071,41 +1524,140 @@ for (const list of document.querySelectorAll('[data-sort-list]')) {
         button.focus();
     });
 }
-document.getElementById('save-practice').addEventListener('click', () => safely(() => queue({
-    action:'save', config_hash:configHash, practice_name:document.getElementById('practice-name').value
-})));
+document.getElementById('save-practice').addEventListener('click', () => safely(() => {
+    const input = document.getElementById('practice-name');
+    return saveChanged(changes({practice_name:input.defaultValue}, {practice_name:input.value}));
+}));
 document.querySelectorAll('[data-rate-action]').forEach(button => button.addEventListener('click', () => safely(() => {
     const input = document.getElementById('google-rate');
     if (!input.reportValidity() || !input.value) throw new Error('Bitte ein gültiges Sprechtempo eingeben.');
-    return queue({action:button.dataset.rateAction, config_hash:configHash, rate:input.valueAsNumber,
-                  previous_rate:input.defaultValue, voice:input.dataset.voice});
+    if (button.dataset.rateAction === 'save_google_rate' && input.valueAsNumber === Number(input.defaultValue))
+        return showFlash('Keine Änderungen');
+    return queue({action:button.dataset.rateAction, rate:input.valueAsNumber});
 })));
 document.querySelectorAll('[data-local-member]').forEach(button => button.addEventListener('click', () => safely(() => {
     const group = button.closest('[data-routing-extension]');
-    return queue({action:'set_local_member', config_hash:configHash, revision:button.dataset.revision,
+    return queue({action:'set_local_member',
         extension:group.dataset.routingExtension, route:group.dataset.routingRoute, member:button.dataset.localMember === '1'});
 })));
-document.getElementById('save-times').addEventListener('click', () => safely(async () => { const schedules = {}; document.querySelectorAll('[data-schedule]').forEach(input => { schedules[input.dataset.schedule] ??= {}; schedules[input.dataset.schedule][input.dataset.day] = splitRanges(input.value); }); await queue({action:'save', config_hash:configHash, schedules}); }));
+function scheduleValues() {
+    const schedules = {};
+    document.querySelectorAll('[data-schedule]').forEach(input => {
+        schedules[input.dataset.schedule] ??= {};
+        schedules[input.dataset.schedule][input.dataset.day] = splitRanges(input.value);
+    });
+    return {schedules};
+}
+const originalTimes = scheduleValues();
+document.getElementById('save-times').addEventListener('click', () =>
+    safely(() => saveChanged(changes(originalTimes, scheduleValues()))));
 document.getElementById('save-calltree').addEventListener('click', () => safely(saveCalltree));
-document.querySelectorAll('input[name="routing-workplaces"]').forEach(input => input.addEventListener('change', () => {
-    document.getElementById('routing-workplace-list').hidden = input.value === 'all';
-}));
 document.getElementById('save-routing-policy')?.addEventListener('click', () => safely(saveRoutingPolicy));
 document.getElementById('save-prompts').addEventListener('click', () => safely(savePrompts));
 const saveAssistantButton = document.getElementById('save-assistant'); if (saveAssistantButton) saveAssistantButton.addEventListener('click', () => safely(saveAssistant));
+const linkPanel = document.getElementById('control-link');
+const contactMode = document.getElementById('contact-mode');
+if (contactMode) {
+    const displayLimits = () => document.getElementById('contact-limits').hidden = contactMode.value !== 'queue';
+    contactMode.addEventListener('change', displayLimits);
+    displayLimits();
+}
+if (linkPanel) {
+    const checked = box => Array.from(box.querySelectorAll('[data-right]:checked'), el => el.dataset.right);
+    const submitLink = data => queue({action:'control_link', ...data});
+    document.getElementById('link-refresh').addEventListener('click', () => safely(() => submitLink({operation:'refresh'})));
+    const network = document.getElementById('link-network');
+    const networkValues = () => {
+        const {bind,source,port,tls} = network.elements;
+        return {bind:bind.value, source:source.value.trim(), port:Number(port.value), tls:tls.checked};
+    };
+    const originalNetwork = <?= !empty($net) ? 'networkValues()' : '{}' ?>;
+    network.elements.bind.addEventListener('change', () => {
+        const {bind, source, tls} = network.elements;
+        const local = bind.value.startsWith('127.') || bind.value === '::1';
+        source.value = local ? bind.value : '';
+        tls.checked = !local;
+    });
+    network.addEventListener('submit', event => {
+        event.preventDefault();
+        const delta = changes(originalNetwork, networkValues());
+        if (!Object.keys(delta).length) return showFlash('Keine Änderungen');
+        if (confirm('Die neue Bindung kann bestehende Verbindungen unterbrechen. Jetzt übernehmen?'))
+            safely(() => submitLink({operation:'network', ...delta}));
+    });
+    document.getElementById('link-invite')?.addEventListener('submit', event => {
+        event.preventDefault();
+        safely(() => submitLink({operation:'issue', permissions:checked(event.target),
+            directory_allowed:event.target.elements.directory_allowed.checked}));
+    });
+    linkPanel.querySelectorAll('.link-account').forEach(form => form.addEventListener('submit', event => {
+        event.preventDefault();
+        const operation = event.submitter?.value;
+        if (!operation) return;
+        const data = {operation, installation_id:form.dataset.installation};
+        if (operation === 'approve') {
+            const values = property => ({
+                directory_allowed:form.elements.directory_allowed[property],
+                permissions:Object.fromEntries(Array.from(form.querySelectorAll('[data-right]'),
+                    input => [input.dataset.right, input[property]])),
+                routing_ids:Object.fromEntries(Array.from(form.querySelectorAll('[data-routing-grant]'),
+                    input => [input.dataset.routingGrant, input[property]]))
+            });
+            data.changes = changes(values('defaultChecked'), values('checked'));
+            if (!Object.keys(data.changes).length) return showFlash('Keine Änderungen');
+        }
+        const question = operation === 'retire' ?
+            'Hat T2med die neue Verbindung erfolgreich geprüft und übernommen? Die alten Middleware-Zugänge einschließlich AMI werden abgeschaltet.' :
+            event.submitter.textContent.trim() + ' für diese Installation bestätigen?';
+        if (!confirm(question)) return;
+        if (operation === 'retire') {
+            data.confirmed = true;
+            data.revision = form.dataset.revision;
+        }
+        safely(() => submitLink(data));
+    }));
+}
+const commanderForm = document.getElementById('commander-settings');
+if (commanderForm) {
+    const ip = document.getElementById('commander-ip');
+    const token = document.getElementById('commander-token');
+    const remove = document.getElementById('commander-remove-token');
+    ip.addEventListener('input', () => {
+        if (remove) {
+            remove.disabled = ip.value.trim() !== ip.defaultValue;
+            if (remove.disabled) remove.checked = false;
+        }
+    });
+    commanderForm.addEventListener('submit', event => {
+        event.preventDefault();
+        safely(async () => {
+            const enabled = document.getElementById('commander-enabled').checked;
+            if (!ip.value.trim() && (enabled || token.value)) throw new Error('Bitte die IP-Adresse des Commanders eingeben.');
+            if (remove?.checked && token.value) throw new Error('Bitte den Token entweder ersetzen oder entfernen.');
+            const delta = changes({ip:ip.defaultValue, enabled:document.getElementById('commander-enabled').defaultChecked},
+                                  {ip:ip.value.trim(), enabled});
+            if (token.value || remove?.checked) {
+                delta.token_ip = ip.value.trim();
+                if (token.value) delta.token = token.value;
+                if (remove?.checked) delta.remove_token = true;
+            }
+            await saveChanged(delta, 'save_commander');
+        });
+    });
+}
 const saveHoldMusicButton = document.getElementById('save-hold-music'); if (saveHoldMusicButton) saveHoldMusicButton.addEventListener('click', () => safely(saveHoldMusic));
 document.getElementById('save-override').addEventListener('click', () => safely(saveOverride));
 document.getElementById('save-override-preset').addEventListener('click', () => safely(saveOverridePreset));
 document.getElementById('record-new-override-preset').addEventListener('click', () => safely(recordOverridePreset));
 document.getElementById('clear-override-preset').addEventListener('click', () => { editingPresetId = ''; selectedManualPreset = ''; document.getElementById('override-preset-name').value = ''; document.getElementById('override-preset-active').checked = false; document.getElementById('override-preset-priority').value = '100'; document.getElementById('override-preset-valid-from').value = ''; document.getElementById('override-preset-expiry').value = ''; document.getElementById('override-preset-position').value = 'statt_begruessung'; document.getElementById('override-preset-block').checked = false; document.getElementById('override-preset-source').value = 'tts'; showFlash('Neue Eingabe', 'Geben Sie einen neuen Namen ein. Der aktuelle TTS-Text bleibt als Ausgangspunkt erhalten.'); });
 document.querySelectorAll('.use-tts').forEach(button => button.addEventListener('click', () => safely(async () => { const card = button.closest('.announcement-card'); card.querySelector('[data-source]').value = 'tts'; await savePrompts(); })));
-document.querySelectorAll('.regenerate-tts').forEach(button => button.addEventListener('click', () => safely(async () => { if (!confirm('Für genau diese Ansage eine neue TTS-Variante erzeugen und nach erfolgreicher Prüfung aktivieren?')) return; await queue({action:'regenerate_prompt', config_hash:configHash, prompt:button.dataset.prompt}); })));
+document.querySelectorAll('.regenerate-tts').forEach(button => button.addEventListener('click', () => safely(async () => { if (!confirm('Für genau diese Ansage eine neue TTS-Variante erzeugen und nach erfolgreicher Prüfung aktivieren?')) return; await queue({action:'regenerate_prompt', prompt:button.dataset.prompt}); })));
 document.getElementById('use-override-tts').addEventListener('click', () => safely(async () => { document.getElementById('override-source').value = 'tts'; selectedManualPreset = ''; await saveOverride(); }));
 document.getElementById('override-source').addEventListener('change', event => { if (event.target.value !== 'manuell') selectedManualPreset = ''; });
 document.querySelectorAll('.record-announcement').forEach(button => button.addEventListener('click', () => safely(async () => { const extension = document.getElementById(button.dataset.extensionSelect).value; await queue({action:'record', prompt:button.dataset.prompt, extension}); })));
-document.querySelectorAll('.activate-candidate').forEach(button => button.addEventListener('click', () => safely(async () => { await queue({action:'activate_candidate', config_hash:configHash, prompt:button.dataset.prompt}); })));
+document.querySelectorAll('.activate-candidate').forEach(button => button.addEventListener('click', () => safely(async () => { await queue({action:'activate_candidate', prompt:button.dataset.prompt}); })));
 document.querySelectorAll('.load-preset').forEach(button => button.addEventListener('click', () => safely(async () => loadPreset(button.dataset.presetId, button.dataset.presetSource))));
-document.querySelectorAll('.rerecord-preset').forEach(button => button.addEventListener('click', () => safely(async () => { const preset = findPreset(button.dataset.presetId); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); await recordOverridePreset({preset_id:preset.id, name:preset.name, announcement:preset.announcement, active:Boolean(preset.active), priority:Number(preset.priority), valid_from:preset.valid_from || '', expires_at:preset.expires_at || '', block_phone_hours:Boolean(preset.block_phone_hours), position:preset.position || 'statt_begruessung', source:'manuell'}); })));
+document.querySelectorAll('.rerecord-preset').forEach(button => button.addEventListener('click', () => safely(async () => { const preset = findPreset(button.dataset.presetId); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); await recordOverridePreset({preset_id:preset.id}); })));
 document.querySelectorAll('.delete-preset').forEach(button => button.addEventListener('click', () => safely(async () => { const preset = findPreset(button.dataset.presetId); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); if (!confirm('Gespeicherte Sonderansage „' + preset.name + '“ löschen?')) return; await queue({action:'delete_override_preset', preset_id:preset.id}); })));
 document.querySelectorAll('[data-tree-play]').forEach(button => button.addEventListener('click', () => safely(async () => { const audio = document.getElementById(button.dataset.treePlay); if (!(audio instanceof HTMLAudioElement)) throw new Error('Für diese Ansage ist noch keine Vorschau verfügbar.'); document.querySelectorAll('#page-calltree audio').forEach(item => { if (item !== audio) { item.pause(); item.currentTime = 0; } }); await audio.play(); })));
 </script>

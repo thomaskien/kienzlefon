@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 2.7
+Version: 3.2.2
 
 - 2.4.4: G.722-Fix fuer KI-Endpunkte in Installation und Updates dauerhaft uebernommen.
 - 2.4.3: Separate Kokoro-Python-Laufzeit fuer Systeme mit Python 3.13 ergaenzt.
@@ -49,11 +49,13 @@ direkt in der Praxis abgelegt oder verschlüsselt zur Abholung bereitgestellt.
 
 Demo-Server: https://kienzlefon.de
 
-**Version 2.7** · [Installationspaket herunterladen](https://github.com/thomaskien/kienzlefon/releases/download/v2.7/kienzlefon-2.7.tar.gz) · [Änderungen seit 2.5.5](CHANGELOG.md#27) · [Installation](#installation)
+**Version 3.2.2** · [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) · [Kopplung mit T2med](docs/CONTROL-V2-3.2.md) · [Telefonie und Middleware](docs/TELEFONIE-3.0.md) · [Änderungen](CHANGELOG.md) · [Installation](#installation)
 
-Bei Installation und Update bietet der Installer die lokale Verwaltung der Rufgruppen Normal und ROT an. Im Admin-Menü stehen danach die aktuelle Teilnahme, die Standardbesetzung und die Freigaben für App und Middleware zur Verfügung. Der lokale Steuerungsdienst bindet sich bei der Ersteinrichtung an Loopback.
+Im Webadmin lassen sich SIP-Telefone und Nebenstellen mit externem Ziel anlegen, bearbeiten und entfernen. Die Hauptnummer aus Kienzlefax und weitere Eingangsnummern lassen sich einzeln auf den normalen Eingang, die Warteschlange, die priorisierte Warteschlange, ROT oder eine Nebenstelle legen.
 
-Unter **Rufgruppen** lassen sich Geräte umbenennen und externe Änderungen für alle authentifizierten Praxisarbeitsplätze oder nur für ausgewählte Plätze freigeben. Die Einrichtung des Schaltzugangs ist unter [Anlagensteuerung](docs/ANLAGENSTEUERUNG.md) beschrieben.
+Bei der Einrichtung und im Konfigurationsmenü bietet der Installer die lokale Verwaltung der Rufgruppen Normal und ROT an. Im Admin-Menü stehen danach die aktuelle Teilnahme, die Standardbesetzung und die Freigaben für App und Middleware zur Verfügung. Der lokale Steuerungsdienst bindet sich bei der Ersteinrichtung an Loopback.
+
+Unter **Rufgruppen** lassen sich Geräte umbenennen und die Rechte zum An- und Abmelden je Nebenstelle für Normal und ROT festlegen. Die Einrichtung des Schaltzugangs ist unter [Anlagensteuerung](docs/ANLAGENSTEUERUNG.md) beschrieben.
 
 Die Hauptnummer für Begrüßung und IVR stammt aus der eingehenden Telefonieleitung der Kienzlefax-Basis. Im Kienzlefon-Menü werden davon getrennte Direktnummern für Praxisqueue und ROT vergeben. Bei 1&1 kann der Registrar frühere Kontakte bis zum Ablauf ihrer Registrierung führen. Der Installer meldet andere Geräte nicht ab.
 
@@ -280,7 +282,7 @@ Details zu den neuen Ansagen und eigenen Aufnahmen: [Ansagen](docs/ANSAGEN.md).
 | **8800** | Gesamter Kienzlefon-Eingang einschliesslich Begruessung, Zeitregeln und gegebenenfalls KI |
 | **8801** | Klassischer IVR-Einstieg |
 | **8802** | Praxiswarteschlange mit normalen Telefonen |
-| **8803** | Praxiswarteschlange mit Apothekenprioritaet |
+| **8803** | Praxiswarteschlange mit hoher Priorität |
 | **8804** | Fachstellenweg: gegebenenfalls rotes Telefon, danach priorisierte Sonderqueue |
 | **8805** | Reine Wartemusik-Hoerprobe, sobald die Musik installiert ist |
 | **777** | Ansagenverwaltung: anhoeren, aufnehmen und aktivieren; Nummer konfigurierbar |
@@ -293,23 +295,20 @@ Die Ziele 8800–8805 sind Funktionsnummern ohne eigene SIP-Anmeldung.
 8802–8804 koennen tatsaechlich Telefone klingeln lassen. Die vorhandenen
 Faxnummern gehoeren zur Kienzlefax-Basis und werden hier nicht neu vergeben.
 
+### Persönlicher Kontakt und Rückruf
+
+Im Webadmin unter **Anrufsbaum** lässt sich der Praxiskontakt auf eine kurze Rückrufaufnahme umstellen. Im Warteschlangenbetrieb können zusätzlich eine maximale Anzahl Wartender und ein Zeitlimit aktiviert werden. [Ablauf und Ausnahmen](docs/IVR.md)
+
 ### Middleware einrichten
 
-Der Hauptinstaller fragt die AMI-Aktivierung, Betrieb auf diesem oder einem
-anderen Rechner, Quell-IP der Middleware, erreichbare Server-IP, Port und
-Benutzer ab. Namensaufloesung und Click-to-Dial sind getrennt waehlbar.
-Jedes konfigurierte Telefon wird bei Click-to-Dial einzeln zur Freigabe angeboten.
-Die Grundeinstellungen stehen in `[middleware]` der Kienzlefon-TOML.
+Mit T2med 1.8 wählen App-Benutzer ihr Telefon direkt aus dem [Nebenstellenverzeichnis](docs/CONTROL-V2-3.2.md). Neu angelegte Telefone erscheinen automatisch. Die persönliche Auswahl ist unabhängig von GDT und den Schaltrechten für Normal und ROT.
 
-Das zufaellig erzeugte Secret bleibt bei Updates erhalten. Am Installerende
-kann es direkt am Terminal angezeigt werden. Die Uebergabe an das separate
-Middleware-Modul erfolgt ueber `/etc/kienzlefon/middleware-connection.toml`
-(nur root, Modus 0600). Diese Datei enthaelt Zugangsdaten und gehoert auf den
-Middleware-Server, nicht auf Arbeitsplatzrechner oder eine Freigabe.
-Bestehende AMI-Nutzer und Listener werden erhalten; ein widerspruechlicher
-Listener wird mit einer konkreten Meldung zur manuellen Abstimmung abgelehnt.
+**Vor dem Update einer Bestandsanlage** die freie Telefonwahl in der Middleware prüfen. Ein aktiver Verzeichniszugang bleibt erhalten. Bei einem älteren Control-v2-Zugang die [bestätigte Umstellung](docs/CONTROL-V2-3.2.md#geprüfter-wechsel-eines-vorhandenen-dienstzugangs) möglichst vor dem Update abschließen. Bis dahin bleibt die App-Telefonie im neuen Stand gesperrt. Bei bisheriger Kopplung über einen lokalen Socket ist eine neue Control-v2-Verbindung erforderlich.
 
-Details, Exportformat und Testfaelle: [Middleware-Anbindung](docs/MIDDLEWARE.md).
+1. Im Fon-Installer T2med auswählen oder unter `--konfigurieren` den Punkt **T2med Control v2** öffnen.
+2. Netzwerkschnittstelle, Port und Quell-IP der Middleware festlegen. Bei getrennten Rechnern HTTPS verwenden und den angezeigten SHA-256-Fingerabdruck in T2med prüfen. Auf Loopback ist auch HTTP möglich.
+3. Die App-Telefonie für aktuelle und künftige Nebenstellen erlauben. Für eine neue Verbindung den zehn Minuten gültigen Einmalcode im Middleware-Installer eingeben. Die App verwendet das Fon-Verzeichnis. Für ein weiteres Telefon genügt es, die Nebenstelle in Fon anzulegen.
+4. Bei einer Umstellung des bestehenden Dienstzugangs die Verbindung in T2med prüfen und die Übernahme bestätigen. Im Webadmin unter **T2med · Control v2** die Zugänge aktualisieren. Verbleibende AMI-Zugänge erst nach erfolgreicher Prüfung stilllegen.
 
 ## Installation
 
@@ -322,51 +321,23 @@ wget -O kienzlefon-installieren.sh https://kienzlefon.de/kienzlefon-installieren
 sudo bash ./kienzlefon-installieren.sh
 ```
 
-Für Fon die Frage **Online nach veröffentlichten Modulversionen suchen?** mit **Ja** beantworten und Kienzlefon `v2.7` auswählen. Alternativ das [Fon-Paket 2.7](https://github.com/thomaskien/kienzlefon/releases/download/v2.7/kienzlefon-2.7.tar.gz) vor dem Start in `pakete/` neben die Bash-Datei legen. Weitere ausgewählte Module benötigen ihre eigenen Pakete. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` lassen sich die lokalen Archive vor der Installation prüfen.
+Kienzlefon 3.2.2 unterstützt die [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) des Universalinstallers ab 1.13. Nach dem Paketbau `kienzlefon-3.2.2.tar.gz` und die gewählten Modularchive in `pakete/` neben den Universalinstaller legen. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` die Archive kontrollieren.
 
 ### Als zweite Komponente nach Kienzlefax
 
-Das fertige Fon-Paket steht im [GitHub-Release 2.7](https://github.com/thomaskien/kienzlefon/releases/tag/v2.7). Wer das Paket aus einem eigenen Quellstand bauen möchte, führt im Repository folgenden Befehl aus. Das Zielverzeichnis muss existieren.
+Die Vorprüfung für den Paketbau läuft ohne Archiv mit `bash scripts/pack.sh --pruefen`. Der Packer erwartet für `--output` einen absoluten Zielpfad und ein vorhandenes Zielverzeichnis. Im Modulverzeichnis kann der Universalinstaller die folgenden Befehle aufrufen.
 
 ```bash
-bash scripts/pack.sh --output /absoluter/pfad/kienzlefon-2.7.tar.gz
+bash kienzlefon-installer.sh --status
+bash kienzlefon-installer.sh --pruefen
+bash kienzlefon-installer.sh --installieren --direktapp --mit-t2med --praxis praxis-1
 ```
 
-Auf dem Linux-Ziel das Paket in ein frisches Verzeichnis entpacken. Der
-Kombi-Installer ruft dort als root eine der beiden Varianten auf.
+Für verschlüsselte Zustellung `--verschluesseler` wählen. `--mit-t2med` ist optional. Der Installer übernimmt die Praxiskennung und stellt die übrigen Fachfragen interaktiv. Die bisherigen Aufrufe `--kombi` und `--kombi --mit-t2med` bleiben verfügbar.
 
-```bash
-tar -xzf /absoluter/pfad/kienzlefon-2.7.tar.gz
-cd kienzlefon
-bash kienzlefon-installer.sh --kombi
-```
+Die Kienzlefax-Telefoniebasis benötigt mindestens Stand 3.3.19 mit Praxisqueue, PJSIP und Kapazitätskontrolle. Für die freie Telefonwahl ist T2med 1.8 vorgesehen. Die Middleware wird separat eingerichtet.
 
-Fuer die Anbindung an die T2med-Middleware lautet der letzte Befehl
-
-```bash
-bash kienzlefon-installer.sh --kombi --mit-t2med
-```
-
-Der Kombi-Aufruf gilt als Startbestaetigung. Die fachlichen Einstellungen
-bleiben interaktiv. Vor APT prueft Fon die Paketdateiliste, die Fax-Umgebung
-`/etc/kienzlefax-installer.env`, die aktivierte Queue `[praxis]`, Telefoniedialplan,
-PJSIP-Konfiguration und den Kontext `[kfx_external_capacity]`. Bei einem Fehler
-nennt es die Voraussetzung und beendet den Komponentenschritt mit Fehlerstatus.
-
-Anwendung und Webinstaller kommen aus dem entpackten Ordner. Bei Erstinstallation
-und Update richtet der Webinstaller die Administration verbindlich ein. Sein
-Fehlerstatus geht an den Kombi-Installer zurueck. Bei Wahl von Qwen prueft Fon
-den mitgelieferten v1.5-Helfer vor der Ausfuehrung gegen die fest hinterlegte
-SHA-256-Summe. Systempakete, Python-/TTS-Abhaengigkeiten und Sprachmodelle
-nutzen weiterhin ihre regulaeren Bezugsquellen.
-
-Mit `--mit-t2med` richtet Fon die Asterisk-Seite der Verbindung ein. Im
-AMI-Dialog den lokalen oder den separaten Middleware-Rechner waehlen. Fuer
-den separaten Rechner werden Quelle und erreichbare Zieladresse abgefragt.
-Die Uebergabedatei liegt unter `/etc/kienzlefon/middleware-connection.toml`
-(root, Modus `0600`). Bei Updates bleiben AMI-Benutzer und Secret erhalten.
-Ohne das Flag behaelt ein Update die konfigurierte Anbindung bei. Die
-Installation des T2med-Dienstes erfolgt in einem eigenen Schritt.
+`--update` aktualisiert ausschließlich die Software und erhält die bisherigen Funktionen einschließlich der Webadministration. Bei gleicher Version öffnet `--konfigurieren` das Fachmenü. Die bestehende AMI-Verbindung und die Dienstzustände bleiben beim Update erhalten. Vor der Aktivierung prüft Fon laufende Gespräche und Faxverbindungen.
 
 Die Pflichtdateien stehen in `scripts/package-files.txt`. Der Packer liest sie
 direkt aus dem Arbeitsbaum und ergaenzt neue Python-Module unter `kienzlefon/`,
@@ -379,28 +350,39 @@ Telepraxis-Demowebseite bleiben ausserhalb des Pakets.
 
 ### Eigenständige Kienzlefon-Installation
 
-Für Version 2.7 auf dem Linux-Server in einem frischen Verzeichnis das Release-Paket laden, seine SHA-256-Prüfsumme vergleichen und den beiliegenden Installer starten.
+Nach dem Paketbau auf dem Linux-Server in einem frischen Verzeichnis die SHA-256-Prüfsumme vergleichen und den beiliegenden Installer starten.
 
 ```bash
-curl -fL -o kienzlefon-2.7.tar.gz https://github.com/thomaskien/kienzlefon/releases/download/v2.7/kienzlefon-2.7.tar.gz &&
-echo 'c622f4678dcf62afbde752ad18dd7cba9eebd033acd06c54287093fad8c9cb09  kienzlefon-2.7.tar.gz' | sha256sum -c - &&
-tar -xzf kienzlefon-2.7.tar.gz &&
+sha256sum -c kienzlefon-3.2.2.tar.gz.sha256 &&
+tar -xzf kienzlefon-3.2.2.tar.gz &&
 sudo bash kienzlefon/kienzlefon-installer.sh
 ```
 
 Fehlt Kienzlefax, bietet der Installer zuerst dessen offizielle Installation
 an. Die Kienzlefax-Telefoniequeue muss aktiviert sein. Der Installer fragt
 Praxisname, Zeitprofile, Telepraxis-Kanal, Ausgabemodus, die Nutzung eines roten
-Telefons und optionale Direktnummern für die Warteschlange und ROT ab.
+Telefons und weitere Eingangsrufnummern mit frei wählbarem Rufziel ab.
 
 Für den Betrieb direkt in der Praxis kann Kienzlefon unverschlüsselt in die
 lokale Inbox schreiben. Für den Betrieb auf einem Root-Server im Rechenzentrum
 wählt man die verschlüsselte Ablage mit dem öffentlichen Empfängerschlüssel.
 Der Abholer und die Bearbeitung laufen in der Praxis.
 
-Bei Installation, Update und Neukonfiguration fragt der Installer nach **Nur
+Bei der Einrichtung und im jeweiligen Konfigurationsdialog fragt der Installer nach **Nur
 JSON** oder **Audio beilegen** sowie nach der optionalen IP-Adresse des
-Kienzledoku-Commanders. Bei einem Ausfall des Commanders übernimmt lokales
+Kienzledoku-Commanders. Nach der IP-Adresse lässt sich der auf dem Commander
+hinterlegte Bearer-Token verdeckt eingeben. Eine leere Eingabe bei der
+Ersteinrichtung erlaubt den Betrieb ohne Token. Im Konfigurationsmenü lässt sich
+ein vorhandener Token beibehalten, ersetzen oder entfernen.
+Im Webadministrator unter **Übersicht → Kienzledoku-Commander** lassen sich
+die IP-Adresse und der Token ändern und die Spracherkennung über den Commander
+ein- oder ausschalten. Beim Ausschalten übernimmt die lokale Erkennung.
+IP-Adresse und Token bleiben für das nächste Einschalten gespeichert.
+Der Installer speichert ihn neben der Anlagen-TOML in
+`commander-token-<IP-Adresse>` mit Dateimodus `0600`. Der Worker liest den
+Token für die jeweilige IP bei jeder Anfrage. Audio und Token werden im
+Praxisnetz über die bestehende HTTP-Verbindung auf Port 8185 übertragen.
+Bei einem Ausfall des Commanders oder abgelehnter Anmeldung übernimmt lokales
 CPU-Whisper. Für Namen, Medikamente und andere Angaben lassen sich getrennte
 Whisper-Modelle verwenden.
 
@@ -427,21 +409,7 @@ in `SPEZIFIKATION-KIENZLEFON-AI-RUNTIME-SCHNITTSTELLE-v1.1.md` dokumentiert.
 `large-v3-turbo` ist etwa dreimal so schnell und speichersparender;
 `large-v3` kann bei Eigennamen genauer sein.
 
-Bei einem Update kann die vorhandene Grundkonfiguration erhalten und separat
-entschieden werden, ob die Zeitprofile neu konfiguriert werden sollen. Neu
-eingegebene Zeiten werden nach dem Schreiben aus der TOML-Datei zurueckgelesen
-und mit den Eingaben verglichen.
-Fehlende Eintraege werden dabei aus der aktuellen Vorlage ergaenzt, vorhandene
-TOML-Werte nicht ueberschrieben. Das gilt auch fuer `[ansagen_modus]` seit 2.4.0.
-Die nachfolgende TTS-Auswahl bietet bei bisherigem
-Piper den Wechsel zu Kokoro-Thorsten als Standard an; Auswahl 2 behaelt Piper.
-Bei Wechsel von Piper zu Kokoro werden die vorhandenen automatischen Ansagen
-auch ohne Vollerzeugung neu erzeugt und ersetzt; eigene Aufnahmen bleiben erhalten.
-Eine bestehende Qwen-Auswahl bleibt vorausgewaehlt, sofern Qwen installiert ist.
-Passwoerter unveraenderter Zusatztelefone bleiben erhalten.
-Der Installer erklaert die priorisierte Sonderqueue und fragt, welche bereits
-konfigurierten Zusatznebenstellen dort neben den normalen Queue-Telefonen
-gleichzeitig klingeln sollen.
+Beim Update ergänzt der Installer fehlende Einträge aus der aktuellen Vorlage. Eigene Zeitprofile, Stimmen, Aufnahmen, Nebenstellen und Zugangsdaten bleiben erhalten. Über `--konfigurieren` lassen sich Zeitprofile und Sprachausgabe bei Bedarf getrennt ändern.
 
 Die Installation laedt jedes konfigurierte Whisper-Modell genau einmal, die
 Piper-Stimme als weiter waehlbare Alternative und bei Kokoro-Auswahl das
@@ -535,8 +503,7 @@ Ab 2.4.1 ist **Kokoro-Thorsten** die Standardstimme fuer lokale Ansagen.
 Ab 2.4.2 werden Zahlen und Uhrzeiten vor der Spracherzeugung deutsch ausgeschrieben:
 `drücken Sie 6` wird `drücken Sie sechs`, `08:30 Uhr` wird `acht Uhr dreißig`
 und `14 Uhr` wird `vierzehn Uhr`. Dies gilt fuer alle drei TTS-Engines, auch fuer
-automatische Oeffnungs-/Telefonzeiten, Sonderansagen und Vorschauen. Das normale
-Update erzeugt betroffene TTS-Audiodateien neu, ohne `--all`; eigene Aufnahmen
+automatische Oeffnungs-/Telefonzeiten, Sonderansagen und Vorschauen. Der Befehl `kienzlefon-ansagen` erzeugt betroffene TTS-Audiodateien neu. Eigene Aufnahmen
 bleiben Audioquelle. Die bearbeitbaren Texte und Pausenmarker bleiben erhalten.
 
 Der Hauptinstaller richtet bei Auswahl 1 die aus Kienzlefon-AI uebernommenen,
@@ -643,6 +610,8 @@ systemctl status kienzlefon-worker
 ```
 
 ## Administrations-Webinterface
+
+Wer den ausdrücklich passwortlos eingerichteten [Webadmin](webinterface/README.md) erreicht, kann auch T2med koppeln und SIP-Passwörter anzeigen. Den Zugriff auf vertrauenswürdige Geräte beschränken.
 
 Das Webinterface gehoert ab Version 2.4.0 zur Kienzlefon-Hauptversion und fuehrt
 keine eigene Produktversion mehr. Eine vorhandene Installation wird vom

@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 2.7
+Version: 3.2.2
 Changelog:
 - 2.4.0: Ansagenmodi, AI-Shortcut im Hauptmenue und zeitabhaengigen Abschluss dokumentiert.
 - 1.8.3: Fortsetzung aller Feldaufnahmen trotz schweigend uebersprungener Felder dokumentiert.
@@ -23,7 +23,7 @@ Changelog:
 Die Liste zeigt die Standardbelegung. Im Webadmin unter **Anrufsbaum** lassen sich die Tasten für Hauptmenü, Untermenüs und Folgeanliegen ändern. Eine leere Belegung deaktiviert die Funktion. Jede Taste darf innerhalb desselben Menüs nur einmal vorkommen. Die folgenden Tastenbeispiele setzen die Standardbelegung voraus.
 
 - Taste 0: Kienzlefon AI lautlos versuchen, sofern aktuell moeglich
-- Taste 1: bestehende Praxisqueue, nur waehrend der Telefonzeiten
+- Taste 1: persönlicher Praxiskontakt, nur während der Telefonzeiten
 - Taste 2: Rezeptbestellung
 - Taste 3: Ueberweisung
 - Taste 4: Termin
@@ -44,11 +44,16 @@ Vor jedem Menue-Durchlauf fordert eine eigene Ansage zur Tastenauswahl auf.
 Zwischen den einzelnen IVR-Ansagen liegt standardmaessig eine Pause von 700
 Millisekunden. Auch waehrend dieser Pause werden Tastendruecke angenommen.
 
-Ohne Auswahl wird waehrend der Telefonzeiten zur Queue verbunden. Ausserhalb
-der Telefonzeiten folgt eine einzige zusammenhaengende Rueckrufaufnahme. Dabei
-bleiben die strukturierten Personenfelder zunächst leer und das vollständige Transkript wird in `grund` geschrieben. Wählt der Anrufer danach ein weiteres Anliegen, fragt das IVR die Personenfelder einmal ab.
-Die Ansagen `no_selection_open` und `no_selection_closed` koennen deaktiviert
-werden; Durchstellung beziehungsweise Aufnahme finden dann lautlos statt.
+### Persönlicher Praxiskontakt
+
+Im Webadmin unter **Anrufsbaum** führen die Praxistaste und zwei Durchläufe ohne gültige Auswahl während der Telefonzeiten zum gewählten Ziel. 8802 und direkte Eingänge zur normalen Warteschlange folgen der gleichen Einstellung. Hohe Priorität, 8803, Apotheke und ROT bleiben ausgenommen. Taste 5 und danach Taste 1 bleibt die ausführliche Rückrufbitte.
+
+- **Warteschlange** bleibt die Voreinstellung. Anzahl und Wartezeit sind getrennt zuschaltbar und anfangs ausgeschaltet. Bei drei Wartenden erhält der vierte Anrufer die Kurzaufnahme. Wer schon wartet, behält seinen Platz. Die Grenze muss unter dem technischen Maximum der Kienzlefax-Queue liegen. Vorgelagerte Leitungsgrenzen bleiben wirksam.
+- **Wartezeit** ist auf 120 Sekunden voreingestellt. Der Wechsel erfolgt bei Asterisk-Queue-Timeout. Eine bereits hergestellte Verbindung bleibt bestehen. Laufende Queue-Ansagen und Rufzyklen können den Zeitpunkt beeinflussen.
+- **Ausschließlich kurze Rückrufaufnahme** führt direkt zur Aufnahme. Die normale Ansage lautet „Bitte sagen Sie uns kurz, worum es geht. Wir rufen Sie zurück. Anschließend können Sie einfach auflegen.“ Direkte Aufnahme, volle Warteschlange und Zeitablauf haben jeweils eine eigene editierbare Ansage.
+- Bei unterdrückter Nummer fragt Fon zuerst nach einer Rückrufnummer. Danach wird nur das Anliegen aufgenommen. Der Typ bleibt `rueckruf_tel_grund`. Im Feld `grund` steht vor dem Text der Auslöser. **Auch ohne Nachricht wird ein Rückruf erzeugt** ist standardmäßig ausgeschaltet und setzt eine Rückrufnummer voraus. Es gibt keinen automatischen Anruf. Bei Aufnahmeausfall versucht die Anlage die reguläre Warteschlange einmal ohne weitere Rückrufumleitung.
+
+Außerhalb der Telefonzeiten beginnt nach zwei Durchläufen ohne gültige Auswahl die bisherige freie Aufnahme mit der Ansage „Ich werde jetzt eine Nachricht für die Praxis aufnehmen.“ Es folgt die Bitte um Vorname, Nachname, Geburtstag, Anliegen und gegebenenfalls Rückrufnummer. Ein weiteres Anliegen ist in diesem Ablauf weiterhin möglich.
 
 ## Aufnahmen
 

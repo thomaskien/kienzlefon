@@ -1,5 +1,11 @@
 # Vermittlung ab Kienzlefon 2.5.4
 
+Für die aktuelle App-Telefonie mit T2med 1.8 gilt [Control v2 nach Nebenstellennummer](CONTROL-V2-3.2.md). Die folgenden Angaben beziehen sich auf frühere Schnittstellen und bestehende Anlagen.
+
+**Kienzlefon 3.0.2** · Nach der [automatischen Kopplung mit T2med](CONTROL-V2-KOPPLUNG.md) laufen Verzeichnis und Gespräche für SIP- und externe Telefone über [Control v2](TELEFONIE-3.0.md). Der Middleware-AMI-Zugang liefert dann ausschließlich Statistikereignisse. Rufgruppen und Live-Zähler bleiben bei Control v1.
+
+Die folgenden Hinweise zur bisherigen AMI-Gesprächssteuerung betreffen Bestandsanlagen vor der Umstellung.
+
 Umsetzung der [Uebergabe aus kienzlefon-t2med](https://github.com/thomaskien/kienzlefon-t2med/blob/main/docs/TRANSFER_HANDOFF.md).
 Die Middleware bedient direkte Vermittlung, Rueckfrage, Abschluss und Abbruch.
 Der Telefoninstaller erzeugt die dazu erforderlichen Asterisk-Kanaele und Routen.

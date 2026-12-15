@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 2.7
+# Version: 3.2.2
 # Changelog:
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
 # - 2.4.3: Separate Kokoro-Python-Laufzeit bei fehlendem Python 3.11/3.12 installieren.
@@ -85,7 +85,7 @@ def _load(path: str) -> AppConfig:
 def agi_main() -> None:
     _logging()
     parser = _parser("Kienzlefon Asterisk AGI")
-    parser.add_argument("--phase", choices=("full", "opening", "menu"), default="full")
+    parser.add_argument("--phase", choices=("full", "opening", "menu", "direct", "full_queue", "timeout"), default="full")
     parser.add_argument("--initial-digit", default="")
     arguments = parser.parse_args()
     channel = AgiChannel()
@@ -94,12 +94,15 @@ def agi_main() -> None:
     except Exception as exc:
         logging.exception("Konfiguration fuer AGI unbrauchbar")
         try:
+            channel.set_variable("KZF_CALLBACK_BYPASS", "1")
             channel.goto("kfx-phone-queue,s,1")
         except Exception:
             pass
         raise SystemExit(1) from exc
     ivr = IVR(config, channel)
-    if arguments.phase == "opening":
+    if arguments.phase in ("direct", "full_queue", "timeout"):
+        ivr.run_callback("full" if arguments.phase == "full_queue" else arguments.phase)
+    elif arguments.phase == "opening":
         ivr.run_opening()
     elif arguments.phase == "menu":
         initial_digit = (
@@ -255,7 +258,7 @@ def model_main() -> None:
         for model_name in config.whisper.models:
             WhisperModel(
                 model_name,
-                device="cpu" if config.whisper.commander_ip else config.whisper.device,
+                device="cpu" if config.whisper.active_commander_ip else config.whisper.device,
                 compute_type=config.whisper.compute_type,
                 cpu_threads=config.whisper.cpu_threads,
                 num_workers=1,
@@ -346,6 +349,13 @@ def dial_main() -> None:
         audit_decision(config, arguments.number, caller_id, decision)
         channel.set_variable("KZF_DIAL_NUMBER", decision.normalized)
         channel.set_variable("KZF_DIAL_REASON", decision.reason)
+        if config.directory:
+            from .directory import outbound
+            extension = channel.get_variable("CHANNEL(endpoint)")
+            if extension in config.directory.phones and not channel.get_variable("KF_TRANSFER_ATTEMPT"):
+                endpoint, sender = outbound(config, extension)
+                channel.set_variable("KZF_OUT_ENDPOINT", endpoint)
+                channel.set_variable("KZF_OUT_CALLERID", sender)
         # Only format the final provider-facing target after dialing authorization.
         sip_target = ""
         if decision.allowed:
@@ -418,17 +428,19 @@ def migrate_main() -> None:
     parser.add_argument("--name-model")
     parser.add_argument("--medication-model")
     parser.add_argument("--commander-ip")
+    parser.add_argument("--commander-enabled", choices=("true", "false"))
     parser.add_argument("--demo-anonymize", choices=("true", "false"))
     parser.add_argument("--local-delivery", choices=("true", "false"))
     parser.add_argument("--attach-audio", choices=("true", "false"))
     parser.add_argument("--delivery-public-key")
     parser.add_argument("--statistics-pbx-id")
+    parser.add_argument("--preserve", action="store_true", default=os.environ.get("KZF_MIGRATE_PRESERVE") == "y")
     parser.add_argument("--tts-engine", choices=("kokoro", "piper", "qwen", "google"))
     parser.add_argument("--piper-voice")
     parser.add_argument("--qwen-voice")
     arguments = parser.parse_args()
     target = Path(arguments.config)
-    migrate_config(target, Path(arguments.template))
+    migrate_config(target, Path(arguments.template), preserve=arguments.preserve)
     for section, key, value in (
         ("wahlregeln", "ortsvorwahl", arguments.area_code),
         ("wahlregeln", "praxisrufnummer", arguments.practice_number),
@@ -444,6 +456,8 @@ def migrate_main() -> None:
     ):
         if value is not None:
             set_string(target, section, key, value)
+    if arguments.commander_enabled is not None:
+        set_boolean(target, "whisper", "commander_aktiv", arguments.commander_enabled == "true")
     if arguments.demo_anonymize is not None:
         set_boolean(
             target,

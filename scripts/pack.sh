@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Pack the checkout, including new source files, without consulting a Git ref.
 set -eu
-if [[ $# != 2 || $1 != --output || $2 != /* ]]; then
-  printf 'Aufruf: bash scripts/pack.sh --output /absoluter/pfad/kienzlefon.tar.gz\n' >&2
+if [[ $# == 1 && $1 == --pruefen ]]; then
+  set -- --pruefen ""
+elif [[ $# == 2 && $1 == --pruefen && $2 == --dateiliste ]]; then
+  set -- --pruefen -
+elif [[ $# != 2 || $1 != --output || $2 != /* ]]; then
+  printf 'Aufruf: bash scripts/pack.sh --pruefen [--dateiliste] | --output /absoluter/pfad/kienzlefon-3.2.2.tar.gz\n' >&2
   exit 2
 fi
 cd -P -- "$(dirname -- "$0")/.."
-exec python3 - "$2" <<'PY'
+exec python3 -IB - "$2" <<'PY'
 import io
 import os
 import re
@@ -16,6 +20,10 @@ import tempfile
 from pathlib import Path
 
 root = Path.cwd()
+sys.path.insert(0, str(root / "scripts"))
+from fon_modul import package, files as check_inventory
+meta = package(root)
+check_inventory(root, meta)
 output = Path(sys.argv[1])
 inventory = Path("scripts/package-files.txt")
 files = {Path(line) for line in inventory.read_text().splitlines()}
@@ -50,7 +58,8 @@ add_sources(Path("scripts"), ["*.sh", "*.py"])
 add_sources(Path("scripts/kokoro"), ["*.py", "*.sh"])
 add_sources(Path("config"), ["*.example", "*.example.json", "*.example.toml"])
 # These templates belong to the separate Telepraxis SMS demo and its worker.
-files.difference_update({Path("config/sms-queue-web.example.json"),
+files.difference_update({Path("scripts/kienzlefon-demo-inbox-maintenance.py"),
+                         Path("config/sms-queue-web.example.json"),
                          Path("config/sms-queue-worker.example.json")})
 
 for path in sorted(files):
@@ -61,8 +70,15 @@ for path in sorted(files):
 if output.resolve() in {root / path for path in files}:
     sys.exit("Das Ausgabearchiv wuerde einen Paketbestandteil ueberschreiben.")
 
+if sys.argv[1] == "-":
+    print(*sorted(files, key=str), sep="\n")
+    sys.exit(0)
+if not sys.argv[1]:
+    print(f"{meta['modul']} {meta['version']} · Schnittstelle 1 · {len(files)} Dateien geprüft")
+    sys.exit(0)
+
 # Freeze the actual file list in the bundle for preflight on the target.
-listing = "".join(f"{path}\n" for path in sorted(files)).encode()
+listing = "".join(f"{path}\n" for path in sorted(files, key=str)).encode()
 with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".kienzlefon-", delete=False) as tmp:
     staged = Path(tmp.name)
 try:

@@ -111,7 +111,8 @@ def test_prompt_catalog_keeps_released_numbers(app_config) -> None:
     assert PROMPT_CATALOG[37] == "admin_main"
     assert PROMPT_CATALOG[57] == "webadmin_record_discarded"
     assert PROMPT_CATALOG[61] == "queue_callswaiting"
-    assert PROMPT_CATALOG[-3:] == ("queue_digit_milliards", "more_concern", "concern_types")
+    assert PROMPT_CATALOG[-3:] == ("callback_direct", "callback_full", "callback_timeout")
+    assert PROMPT_CATALOG[-6:-3] == ("queue_digit_milliards", "more_concern", "concern_types")
     assert "ai_assistant_intro" not in PROMPT_CATALOG
     assert "admin_pin" not in PROMPT_CATALOG
     assert "Override" not in rendered_prompts(app_config)["admin_special_menu"]

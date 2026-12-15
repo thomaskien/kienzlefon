@@ -26,12 +26,13 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .ai_import import import_next_case
-from .config import AppConfig
+from .commander_token import read_token, token_path
+from .config import AppConfig, load_config
 from .crypto import EncryptionError, TelepraxisEncryptor
 from .delivery import Delivery
 from .errors import record_system_error, report_call_errors
 from .health import Heartbeat
-from .models import AudioStatus, CallState, FieldName
+from .models import AudioStatus, CallState, FieldName, SHORT_CALLBACKS
 from .spool import Spool, WorkingCall
 
 LOGGER = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ class FasterWhisperTranscriber:
         self.models = {
             model_name: model_factory(
                 model_name,
-                device="cpu" if config.whisper.commander_ip else config.whisper.device,
+                device="cpu" if config.whisper.active_commander_ip else config.whisper.device,
                 compute_type=config.whisper.compute_type,
                 cpu_threads=config.whisper.cpu_threads,
                 num_workers=1,
@@ -95,17 +96,25 @@ class FasterWhisperTranscriber:
 class CommanderTranscriber:
     def __init__(self, config: AppConfig, fallback: Transcriber):
         self.settings = config.whisper
+        self.config_file = config.source
+        self.config_version: tuple[int, int] | None = None
         self.fallback = fallback
         self.retry_at = 0.0
 
     def transcribe(self, path: Path, field: FieldName | str) -> str:
-        if time.monotonic() >= self.retry_at:
-            try:
+        try:
+            stat = self.config_file.stat()
+            version = (stat.st_ino, stat.st_mtime_ns)
+            if self.config_version != version:
+                self.settings = load_config(self.config_file).whisper
+                self.config_version = version
+                self.retry_at = 0.0
+            if self.settings.active_commander_ip and time.monotonic() >= self.retry_at:
                 return self._transcribe(path)
-            except (OSError, ValueError, http.client.HTTPException) as exc:
-                self.retry_at = time.monotonic() + 30
-                LOGGER.warning("Commander-ASR nicht nutzbar (%s), CPU-Whisper aktiv",
-                               type(exc).__name__)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            self.retry_at = time.monotonic() + 30
+            LOGGER.warning("Commander-ASR nicht nutzbar (%s), CPU-Whisper aktiv",
+                           type(exc).__name__)
         return self.fallback.transcribe(path, field)
 
     def _transcribe(self, path: Path) -> str:
@@ -122,14 +131,18 @@ class CommanderTranscriber:
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
             'Content-Type: audio/wav\r\n\r\n'
         ).encode() + audio + f"\r\n--{boundary}--\r\n".encode()
+        headers = {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Idempotency-Key": request_id,
+        }
+        token = read_token(token_path(self.config_file, self.settings.commander_ip))
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         connection = http.client.HTTPConnection(
             self.settings.commander_ip, 8185, timeout=self.settings.commander_timeout,
         )
         try:
-            connection.request("POST", "/v1/asr/final-block", body, {
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Idempotency-Key": request_id,
-            })
+            connection.request("POST", "/v1/asr/final-block", body, headers)
             with connection.getresponse() as response:
                 if response.status != 200:
                     raise ValueError("Commander-Antwortstatus")
@@ -181,10 +194,10 @@ class Worker:
             self.flush_error_reports()
             if self.transcriber is None:
                 local = FasterWhisperTranscriber(self.config)
-                self.transcriber = (
-                    CommanderTranscriber(self.config, local)
-                    if self.config.whisper.commander_ip else local
-                )
+                probe = Path(__file__).with_name("asr-sprachprobe.wav")
+                if not local.transcribe(probe, FieldName.REASON).strip():
+                    raise RuntimeError("Lokaler Whisper-Selbsttest lieferte keinen Text.")
+                self.transcriber = CommanderTranscriber(self.config, local)
             self.heartbeat.set_ready(True)
             LOGGER.info(
                 "Whisper-Modelle %s sind dauerhaft geladen",
@@ -272,7 +285,8 @@ class Worker:
 
             self._apply_transcripts(record)
             call.save(record)
-            if not record["_kienzlefon"]["errors"] and not self._has_transcribed_content(record):
+            if not self._should_deliver(record):
+                report_call_errors(call, self.encryptor)
                 if self.config.telepraxis.attach_audio is not None:
                     self.delivery.remove_source_audio(call)
                 self.spool.transition(call, CallState.READY)
@@ -345,7 +359,8 @@ class Worker:
             self._apply_transcripts(record)
             call.save(record)
             report_call_errors(call, self.encryptor)
-            self._publish(call, record)
+            if self._should_deliver(record):
+                self._publish(call, record)
             self.spool.transition(call, CallState.ERROR)
         except Exception:
             LOGGER.exception(
@@ -358,6 +373,18 @@ class Worker:
                     LOGGER.exception(
                         "Vorgang %s konnte nicht erneut eingereiht werden", call.call_id
                     )
+
+    @staticmethod
+    def _should_deliver(record):
+        info = record["_kienzlefon"]
+        if info["ivr_kategorie"] not in SHORT_CALLBACKS:
+            return bool(info["errors"]) or Worker._has_transcribed_content(record)
+        if any(e.get("code") == "RECORDING_FAILED" for e in info["errors"]):
+            return False
+        if any(e["feld"] == "grund" and e.get("transkript", "").strip() for e in info["audio"]):
+            return True
+        number = re.sub(r"[\s()/.-]", "", record.get("telefon", ""))
+        return bool(info.get("ohne_nachricht") and re.fullmatch(r"\+?[0-9]{2,32}", number))
 
     @staticmethod
     def _has_transcribed_content(record: dict[str, Any]) -> bool:
@@ -420,6 +447,11 @@ class Worker:
         for identifier, lines in medications.items():
             target = concerns[identifier] if identifier is not None else record
             target[FieldName.MEDICATION.value] = "\n".join(text for _, text in sorted(lines))
+        label = SHORT_CALLBACKS.get(record["_kienzlefon"].get("ivr_kategorie"))
+        if label:
+            reason = next((e["transkript"] for e in record["_kienzlefon"]["audio"]
+                           if e["feld"] == "grund" and e.get("status") == AudioStatus.TRANSCRIBED.value), "")
+            record["grund"] = label + "\n" + (reason or "Keine Nachricht hinterlassen.")
 
     def flush_error_reports(self) -> None:
         for call in self.spool.calls(CallState.ERROR):

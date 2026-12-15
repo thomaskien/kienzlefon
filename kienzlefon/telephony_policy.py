@@ -86,18 +86,20 @@ class Membership:
 class RoutingPolicy:
     remote_enabled: bool = False
     members: Mapping[str, Mapping[str, Membership]] = field(default_factory=dict)
-    workplace_mode: str = "all"
-    workplace_ids: tuple[str, ...] = ()
+    # Preserve a pre-existing, restrictive routing ACL across upgrades and policy edits.
+    # None imposes no extra ceiling. An empty tuple denies all remote group changes.
+    routing_allowlist: tuple[str, ...] | None = None
 
     def permitted_clients(self, identity_clients: set[str] | None) -> set[str] | None:
-        if self.workplace_mode == "all":
+        if self.routing_allowlist is None:
             return identity_clients
-        selected = set(self.workplace_ids)
+        selected = set(self.routing_allowlist)
         return selected if identity_clients is None else selected.intersection(identity_clients)
 
     @classmethod
     def parse(cls, value: object) -> RoutingPolicy:
-        if not isinstance(value, Mapping) or value.keys() - {"remote_enabled", "members", "workplace_mode", "workplace_ids"}:
+        if not isinstance(value, Mapping) or value.keys() - {
+                "remote_enabled", "members", "routing_allowlist", "workplace_mode", "workplace_ids"}:
             raise ValueError("Unbekannte Routing-Einstellung")
         members = value.get("members", {})
         if not isinstance(members, Mapping):
@@ -109,17 +111,24 @@ class RoutingPolicy:
             if not isinstance(routes, Mapping) or set(routes) != ROUTES.keys():
                 raise ValueError("Normal und ROT müssen je Nebenstelle angegeben werden")
             parsed[extension] = {route: Membership.parse(data, route) for route, data in routes.items()}
-        mode = value.get("workplace_mode", "all")
-        ids = value.get("workplace_ids", [])
-        if (mode not in ("all", "selected") or not isinstance(ids, list) or len(ids) > 1024
+        ids = value.get("routing_allowlist", [])
+        restricted = "routing_allowlist" in value
+        if {"workplace_mode", "workplace_ids"} & value.keys():
+            # Read old TOML and persisted journal records once, preserving any ceiling.
+            mode = value.get("workplace_mode", "all")
+            if restricted or mode not in ("all", "selected"):
+                raise ValueError("Uneindeutige Rufgruppenfreigabe")
+            ids = value.get("workplace_ids", [])
+            restricted = mode == "selected"
+        if (not isinstance(ids, list) or len(ids) > 1024
                 or any(not isinstance(client, str) or not CLIENT.fullmatch(client) for client in ids)
                 or len(set(ids)) != len(ids)):
-            raise ValueError("Ungültige Arbeitsplatz-Auswahl oder doppelte Platz-ID")
-        return cls(boolean(value.get("remote_enabled", False)), parsed, mode, tuple(sorted(ids)))
+            raise ValueError("Ungültige oder doppelte Schaltkennung")
+        return cls(boolean(value.get("remote_enabled", False)), parsed, tuple(sorted(ids)) if restricted else None)
 
     def export(self) -> dict:
-        return {"remote_enabled": self.remote_enabled, "workplace_mode": self.workplace_mode,
-                "workplace_ids": list(self.workplace_ids), "members": {
+        acl = {} if self.routing_allowlist is None else {"routing_allowlist": list(self.routing_allowlist)}
+        return {"remote_enabled": self.remote_enabled, **acl, "members": {
             extension: {route: asdict(member) for route, member in routes.items()}
             for extension, routes in self.members.items()
         }}
@@ -158,7 +167,7 @@ def policy_for(config: AppConfig) -> RoutingPolicy:
                                  penalty=int(extension) - first if is_normal else 0),
             "specialist": Membership(eligible=is_specialist, default_member=is_specialist),
         })
-    result = RoutingPolicy(policy.remote_enabled, members, policy.workplace_mode, policy.workplace_ids)
+    result = RoutingPolicy(policy.remote_enabled, members, policy.routing_allowlist)
     if config.control_api.enabled and any(not members for members in result.defaults().values()):
         raise ValueError("Normal und ROT brauchen jeweils mindestens ein Standardmitglied")
     return result

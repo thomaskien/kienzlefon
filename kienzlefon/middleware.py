@@ -117,6 +117,8 @@ def telephone_extensions(config: AppConfig) -> dict[str, str]:
     if config.ivr.red_enabled:
         result[config.ivr.red_extension] = "Rotes Telefon"
     result.update({entry.extension: "Zusaetzliches Telefon" for entry in config.standalone_extensions})
+    if config.directory:
+        result = {ext: phone.label for ext, phone in config.directory.phones.items()}
     result.update({extension: "KI-Nebenstelle" for extension in config.ai_integration.extensions})
     return {extension: config.phone_names.get(extension, label) for extension, label in result.items()}
 
@@ -338,7 +340,7 @@ def write_connection(directory: Path, data: Mapping) -> Path:
     return target
 
 
-def provision(config: AppConfig, etc: Path = Path("/etc/asterisk"), *, rotate: bool = False) -> Path:
+def provision(config: AppConfig, etc: Path = Path("/etc/asterisk"), *, rotate: bool = False, statistics_only: bool = False) -> Path:
     options = config.middleware
     config_dir = config.source.parent
     export = config_dir / CONNECTION_FILENAME
@@ -348,6 +350,7 @@ def provision(config: AppConfig, etc: Path = Path("/etc/asterisk"), *, rotate: b
     managed = etc / MANAGED
     manager_existed = manager.exists()
     if not options.enabled:
+        (config_dir / "middleware-connection.pending.toml").unlink(missing_ok=True)
         if managed.exists():
             private_write(managed, "; Kienzlefon-Middleware deaktiviert.\n", 0o640)
         if previous is not None:
@@ -376,6 +379,20 @@ def provision(config: AppConfig, etc: Path = Path("/etc/asterisk"), *, rotate: b
         f"permit={acl}\nread=system,call,agent,user,dialplan\n"
         "write=call,originate,reporting\n"
     )
+    # A new Control-enabled deployment has no old consumers. Existing AMI
+    # consumers retain their permissions until the live v2 handover succeeds.
+    restricted = (statistics_only or bool(config.mobile_extensions)
+                  or bool((previous or {}).get("call_control"))
+                  or (config_dir / "t2med-pairing.json").exists()
+                  or (not previous and config.control_api.enabled and bool(config.directory))
+                  or (managed.is_file() and "write=none" in managed.read_text().splitlines()))
+    if restricted:
+        # Legacy events contain DialString, channel variables and connected numbers.
+        # Remove every raw AMI action and expose only the existing statistics events.
+        content = content.split("read=", 1)[0] + (
+            "read=user\nwrite=none\n"
+            "eventfilter=^UserEvent: KienzlefonCall(Entered|Route|Ended)\n"
+        )
     include = f'#include "{managed}"'
     # Remove only our exact include forms, then add exactly one absolute include.
     planned = re.sub(r'^\s*#(?:tryinclude|include)\s+["<]?(?:[^\n"<>]*/)?'
@@ -414,6 +431,11 @@ def provision(config: AppConfig, etc: Path = Path("/etc/asterisk"), *, rotate: b
         "transfer": {"enabled": bool(staff), "context": "kienzlefon-transfer",
                      "extensions": staff, "progress_schema_version": 1},
     }
+    if restricted:
+        data["lookup"]["enabled"] = False
+        data["click_to_dial"]["enabled"] = False
+        data["transfer"]["enabled"] = False
+        data["call_control"] = {"schema_version": 2, "path": "/control/v2", "pbx_id": config.control_api.pbx_id}
     if previous and previous.get("ufw_rule"):
         data["ufw_rule"] = previous["ufw_rule"]
     write_connection(config_dir, data)

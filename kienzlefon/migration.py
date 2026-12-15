@@ -89,14 +89,58 @@ OLD_PROMPT_DEFAULTS = {
 }
 
 
-def migrate_config(target: Path, template: Path) -> bool:
+def _discard_phone_assignments(text: str) -> str:
+    """Strip obsolete generated fields only when all other TOML values are unchanged."""
+    expected = tomllib.loads(text)
+    phones = expected.get("telefonie", {}).get("phones", [])
+    policy = expected.get("routing_policy", {})
+    if not (any("client_ids" in phone for phone in phones) or {"workplace_ids", "workplace_mode"} & policy.keys()):
+        return text
+    for phone in phones:
+        phone.pop("client_ids", None)
+    limit = None
+    if {"workplace_ids", "workplace_mode"} & policy.keys():
+        from .telephony_policy import RoutingPolicy
+        limit = RoutingPolicy.parse(policy).routing_allowlist
+        policy.pop("workplace_ids", None)
+        policy.pop("workplace_mode", None)
+        if limit is not None:
+            policy["routing_allowlist"] = list(limit)
+    result = []
+    section = None
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            section = line.partition("#")[0].strip()
+        if section == "[[telefonie.phones]]" and re.match(r"^\s*client_ids\s*=", line):
+            continue
+        if section == "[routing_policy]" and re.match(r"^\s*workplace_(mode|ids)\s*=", line):
+            continue
+        result.append(line)
+        if section == "[routing_policy]" and line.strip().startswith("[") and limit is not None:
+            result.append("routing_allowlist = " + json.dumps(policy["routing_allowlist"]) + "\n")
+    cleaned = "".join(result)
+    # Nonstandard layouts retain their formatting. The runtime ignores old fields.
+    try:
+        return cleaned if tomllib.loads(cleaned) == expected else text
+    except tomllib.TOMLDecodeError:
+        return text
+
+
+def migrate_config(target: Path, template: Path, *, preserve: bool = False) -> bool:
     text = target.read_text(encoding="utf-8")
     template_text = template.read_text(encoding="utf-8")
-    updated = _migrate_legacy_whisper_model(text)
-    updated = _replace_old_defaults(updated, template_text)
-    updated = _migrate_queue_position_prompts(updated, template_text, target.parent)
-    for section, keys in REMOVED_KEYS.items():
-        updated = _remove_keys(updated, section, keys)
+    updated = _discard_phone_assignments(_migrate_legacy_whisper_model(text))
+    # Also on modular updates, advance only the unchanged 3.1 standard announcement.
+    closed = tomllib.loads(template_text).get("ansagen", {}).get("no_selection_closed", "")
+    prefix = "Ich werde jetzt eine Nachricht für die Praxis aufnehmen. "
+    if closed.startswith(prefix) and tomllib.loads(updated).get("ansagen", {}).get("no_selection_closed") == closed[len(prefix):]:
+        updated = re.sub(r"^no_selection_closed\s*=.*$", lambda _: "no_selection_closed = " +
+                         json.dumps(closed, ensure_ascii=False), updated, count=1, flags=re.M)
+    if not preserve:
+        updated = _replace_old_defaults(updated, template_text)
+        updated = _migrate_queue_position_prompts(updated, template_text, target.parent)
+        for section, keys in REMOVED_KEYS.items():
+            updated = _remove_keys(updated, section, keys)
     current = tomllib.loads(updated)
     for section, body in _sections(template_text):
         existing = current.get(section, {})

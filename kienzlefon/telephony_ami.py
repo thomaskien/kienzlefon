@@ -37,6 +37,8 @@ class AmiSettings:
 
 class AmiConnection:
     def __init__(self, settings: AmiSettings):
+        self.call_events = deque(maxlen=16384)
+        self.call_gap = False
         self.routing = 0
         self.topology = 0
         self.notifications: deque[tuple[int, str, str]] = deque(maxlen=1024)
@@ -92,6 +94,13 @@ class AmiConnection:
             self.close()
             return
         with self.condition:
+            if event in {"newchannel", "newstate", "bridgeenter", "bridgeleave", "hangup",
+                         "dialbegin", "dialend", "userevent", "agentcalled", "agentconnect",
+                         "queuecallerjoin", "queuememberstatus", "originateresponse",
+                         "blindtransfer", "attendedtransfer", "devicestatechange"}:
+                if len(self.call_events) == self.call_events.maxlen:
+                    self.call_gap = True
+                self.call_events.append(message)
             if event in ROUTING_EVENTS:
                 self.routing += 1
             if event in LIVE_EVENTS or (event == "varset" and message.get("variable", "").lstrip("_") in MARKERS):
@@ -104,12 +113,21 @@ class AmiConnection:
                     self.close()
                 self.condition.notify_all()
 
+    def drain_calls(self):
+        with self.condition:
+            batch = list(self.call_events)
+            self.call_events.clear()
+            gap, self.call_gap = self.call_gap, False
+            return batch, gap
+
     def action(self, name: str, *, complete: str = "", **fields: str) -> list[dict[str, str]]:
         identifier = uuid4().hex
         headers = {"Action": name, "ActionID": identifier, **fields}
-        if any("\n" in value or "\r" in value for value in headers.values()):
+        pairs = [(key, item) for key, value in headers.items()
+                 for item in (value if isinstance(value, list) else [value])]
+        if any("\n" in value or "\r" in value for _, value in pairs):
             raise SourceError("Ungültige lokale AMI-Parameter")
-        packet = ("\r\n".join(f"{key}: {value}" for key, value in headers.items()) + "\r\n\r\n").encode()
+        packet = ("\r\n".join(f"{key}: {value}" for key, value in pairs) + "\r\n\r\n").encode()
         with self.condition:
             if self.closed:
                 raise SourceError("AMI nicht verbunden")
@@ -158,6 +176,12 @@ def process_key() -> str:
     if not separator or name != f"{pid} (asterisk" or not UUID.fullmatch(boot) or len(tail.split()) <= 19:
         raise SourceError("Asterisk-Prozesskennung nicht belastbar")
     return f"{boot}:{pid}:{tail.split()[19]}"
+
+
+def state_interface(config: AppConfig, extension: str) -> str:
+    if extension in config.mobile_extensions:
+        return "Custom:kzf-" + extension
+    return "PJSIP/" + extension
 
 
 def queue_names(config: AppConfig) -> dict[str, str]:
@@ -223,8 +247,13 @@ class AsteriskPlant:
                 if row.get("event") != "QueueMember":
                     continue
                 match = MEMBER.fullmatch(row.get("location", ""))
-                if match is None or row.get("membership") != "dynamic" or row.get("stateinterface") != f"PJSIP/{match[1]}":
+                if match is None or row.get("membership") != "dynamic" or row.get("stateinterface") not in {f"PJSIP/{match[1]}", f"Custom:kzf-{match[1]}"}:
                     raise SourceError("Unbekanntes oder statisches Mitglied in verwalteter Queue")
+                if row["stateinterface"] != state_interface(config, match[1]):
+                    # A type change requires a new state interface. Reconciliation
+                    # re-adds the member with the same penalty under the plant lock.
+                    self.change(config, route, match[1], None)
+                    raise InventoryChanged("Gerätetyp geändert, Mitglied wird neu abgeglichen")
                 extension = match[1]
                 penalty = row.get("penalty", "")
                 if extension in inventories[route] or not penalty.isdecimal():
@@ -252,7 +281,7 @@ class AsteriskPlant:
             return
         try:
             self._action("QueueAdd", **fields, Penalty=str(penalty), Paused="0",
-                         MemberName=f"Telefon {extension}", StateInterface=f"PJSIP/{extension}")
+                         MemberName=f"Telefon {extension}", StateInterface=state_interface(config, extension))
         except Rejected:
             # Existing dynamic members can keep their offer state across an administrative penalty change.
             self._action("QueuePenalty", **fields, Penalty=str(penalty))

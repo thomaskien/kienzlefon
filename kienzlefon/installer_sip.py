@@ -32,6 +32,11 @@ def print_accounts(config_file: Path, pjsip_file: Path) -> None:
     print(f"{'Nebenstelle':<12} {'Verwendung':<22} {'SIP-Benutzername':<17} SIP-Passwort")
     first = int(os.environ.get("KFX_PHONE_FIRST_EXTENSION") or config.asterisk.first_queue_extension)
     count = int(os.environ.get("KFX_PHONE_COUNT") or config.asterisk.queue_extension_count)
+    if config.directory:
+        for phone in config.directory.phones.values():
+            if phone.kind == "sip":
+                row(phone.extension, phone.label, phone.extension, phone.password)
+        return
     for number in range(first, first + count):
         extension = str(number)
         auth = pjsip[f"{extension}-auth"] if pjsip.has_section(f"{extension}-auth") else {}

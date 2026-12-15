@@ -37,22 +37,35 @@ def test_migration_preserves_routing_choices_and_device_names(tmp_path):
     template = Path("config/kienzlefon.toml.example")
     current = template.read_text()
     target = tmp_path / "old.toml"
-    previous = current.replace('workplace_mode = "all"\nworkplace_ids = []\n', "")
-    previous = re.sub(r"\[nebenstellennamen\]\n[^\[]*", "", previous)
+    previous = re.sub(r"\[nebenstellennamen\]\n[^\[]*", "", current)
     previous = previous.replace("remote_enabled = false", "remote_enabled = true")
     target.write_text(previous)
     assert migrate_config(target, template)
     data = tomllib.loads(target.read_text())
-    assert data["routing_policy"] == {"remote_enabled": True, "workplace_mode": "all", "workplace_ids": []}
+    assert data["routing_policy"] == {"remote_enabled": True}
     assert data["nebenstellennamen"] == {}
-    configured = target.read_text().replace('workplace_mode = "all"', 'workplace_mode = "selected"')
-    configured = configured.replace("workplace_ids = []", 'workplace_ids = ["platz-1"]')
+    configured = target.read_text().replace("[routing_policy]",
+        '[routing_policy]\nworkplace_mode = "selected"\nworkplace_ids = ["platz-1"]')
     target.write_text(configured.replace("[nebenstellennamen]", '[nebenstellennamen]\n201 = "Empfang"'))
-    assert not migrate_config(target, template)
+    assert migrate_config(target, template, preserve=True)
     data = tomllib.loads(target.read_text())
     assert data["nebenstellennamen"] == {"201": "Empfang"}
-    assert data["routing_policy"]["workplace_mode"] == "selected"
-    assert data["routing_policy"]["workplace_ids"] == ["platz-1"]
+    assert data["routing_policy"] == {"remote_enabled": True, "routing_allowlist": ["platz-1"]}
+    assert not migrate_config(target, template)
+
+
+def test_migration_discards_old_phone_ids_but_preserves_empty_routing_limit(tmp_path):
+    template = Path("config/kienzlefon.toml.example")
+    target = tmp_path / "old.toml"
+    raw = template.read_text().replace("[routing_policy]",
+        '[routing_policy]\nworkplace_mode = "selected"\nworkplace_ids = []')
+    target.write_text(raw + '\n[[telefonie.phones]]\nextension = "300"\nclient_ids = ["laptop"]\n'
+                     '[[telefonie.phones]]\nextension = "201"\nclient_ids = ["desk"]\n')
+    assert migrate_config(target, template, preserve=True)
+    data = tomllib.loads(target.read_text())
+    assert data["telefonie"]["phones"] == [{"extension": "300"}, {"extension": "201"}]
+    assert data["routing_policy"]["routing_allowlist"] == []
+    assert not migrate_config(target, template, preserve=True)
 
 
 def test_migration_adds_missing_values_without_overwriting(tmp_path: Path) -> None:
@@ -150,7 +163,7 @@ def test_migration_removes_pin_and_only_replaces_old_defaults(tmp_path: Path) ->
         'webadmin_record_actions = "Sie hörten grade Ihre neue Aufnahme. Drücken Sie 1 zum Übernehmen, 2 zum erneuten Aufnehmen oder 3 zum Verwerfen."',
         'webadmin_record_actions = "Sie hören jetzt Ihre Aufnahme. Drücken Sie 1 zum Übernehmen, 2 zum erneuten Aufnehmen oder 3 zum Verwerfen."',
     )
-    source = source.replace("Nachname und Geburtstag und", "Nachname und Geburtsdatum und")
+    source = source.replace("Ich werde jetzt eine Nachricht für die Praxis aufnehmen. ", "").replace("Nachname und Geburtstag und", "Nachname und Geburtsdatum und")
     source += '\nadmin_pin = "Bitte PIN eingeben."\n'
     target = tmp_path / "old.toml"
     target.write_text(source, encoding="utf-8")
@@ -176,7 +189,7 @@ def test_migration_removes_pin_and_only_replaces_old_defaults(tmp_path: Path) ->
 def test_migration_preserves_custom_fallback_prompt(tmp_path: Path) -> None:
     template = Path("config/kienzlefon.toml.example")
     source = template.read_text(encoding="utf-8").replace(
-        'no_selection_closed = "Bitte sagen Sie Vorname, Nachname und Geburtstag und sagen Sie uns, worum es geht. Wir können Sie auch zurückrufen. Bitte nennen Sie uns gegebenenfalls eine Rückrufnummer. Danach einfach auflegen."',
+        'no_selection_closed = "Ich werde jetzt eine Nachricht für die Praxis aufnehmen. Bitte sagen Sie Vorname, Nachname und Geburtstag und sagen Sie uns, worum es geht. Wir können Sie auch zurückrufen. Bitte nennen Sie uns gegebenenfalls eine Rückrufnummer. Danach einfach auflegen."',
         'no_selection_closed = "Eigener Fallbacktext der Praxis."',
     )
     target = tmp_path / "custom.toml"

@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
+from .directory import Directory
+from .commander_token import commander_address
 from .ivr_keys import MENU_CHOICES, MENU_PROMPTS, validated_order
 from .ivr_keys import DEFAULTS as IVR_KEY_DEFAULTS, FOLLOWUP_PROMPTS, GENERATED_PROMPTS, validate_keys
 from .middleware import MiddlewareConfig, phone_names, telephone_extensions
@@ -162,6 +164,40 @@ class IVRConfig:
     red_ring_seconds: int
     red_fallback_priority: int
     specialist_announcement: bool
+    contact_mode: str = "queue"
+    callback_limit_enabled: bool = False
+    callback_limit: int = 3
+    callback_timeout_enabled: bool = False
+    callback_timeout: int = 120
+    callback_without_message: bool = False
+
+
+CONTACT_FIELDS = {
+    "contact_mode": "praxiskontakt", "callback_limit_enabled": "rueckruf_limit_aktiv",
+    "callback_limit": "rueckruf_limit", "callback_timeout_enabled": "rueckruf_wartezeit_aktiv",
+    "callback_timeout": "rueckruf_wartezeit_sekunden", "callback_without_message": "rueckruf_ohne_nachricht",
+}
+CALLBACK_TEXT = "Bitte sagen Sie uns kurz, worum es geht. Wir rufen Sie zurück. Anschließend können Sie einfach auflegen."
+CALLBACK_PROMPTS = {
+    "callback_direct": CALLBACK_TEXT,
+    "callback_full": "Momentan warten bereits mehrere Anrufer auf ein persönliches Gespräch. " + CALLBACK_TEXT,
+    "callback_timeout": "Leider konnten wir Ihren Anruf bisher nicht persönlich entgegennehmen. " + CALLBACK_TEXT,
+}
+
+
+def validate_contact(values, hard_limit=None):
+    if set(values) != set(CONTACT_FIELDS) or any(
+        type(values[key]) is not type(getattr(IVRConfig, key)) for key in CONTACT_FIELDS
+    ):
+        raise ConfigError("Ungültige Einstellungen für den persönlichen Praxiskontakt")
+    if values["contact_mode"] not in ("queue", "callback"):
+        raise ConfigError("Bitte Warteschlange oder Rückrufaufnahme wählen")
+    if not 1 <= values["callback_limit"] <= 99 or not 1 <= values["callback_timeout"] <= 86400:
+        raise ConfigError("Bitte 1 bis 99 Wartende und 1 bis 86400 Sekunden angeben")
+    if (values["contact_mode"] == "queue" and values["callback_limit_enabled"]
+            and hard_limit and values["callback_limit"] >= hard_limit):
+        raise ConfigError(f"Die Rückrufgrenze muss unter dem technischen Maximum von {hard_limit} liegen")
+    return values
 
 
 @dataclass(frozen=True)
@@ -194,6 +230,11 @@ class WhisperConfig:
     max_attempts: int
     commander_ip: str = ""
     commander_timeout: float = 15.0
+    commander_enabled: bool = True
+
+    @property
+    def active_commander_ip(self) -> str:
+        return self.commander_ip if self.commander_enabled else ""
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -391,6 +432,16 @@ class AppConfig:
     control_api: ControlConfig = ControlConfig()
     routing_policy: RoutingPolicy = field(default_factory=RoutingPolicy)
     phone_names: Mapping[str, str] = field(default_factory=dict)
+    directory: Directory | None = None
+
+    @property
+    def mobile_extensions(self) -> set[str]:
+        return self.directory.external if self.directory else set()
+
+    @property
+    def sip_names(self) -> dict[str, str]:
+        from .telephony_policy import managed_phones
+        return {ext: name for ext, name in managed_phones(self).items() if ext not in self.mobile_extensions}
 
     @property
     def local_extensions(self) -> tuple[str, ...]:
@@ -401,8 +452,10 @@ class AppConfig:
         ]
         if self.ivr.red_enabled:
             values.append(self.ivr.red_extension)
-        values.append(self.announcement_ivr.extension)
         values.extend(entry.extension for entry in self.standalone_extensions)
+        if self.directory:
+            values = list(self.directory.phones)
+        values.append(self.announcement_ivr.extension)
         values.extend(str(extension) for extension in range(8800, 8805))
         if self.hold_music.installed:
             values.append("8805")
@@ -536,7 +589,7 @@ REQUIRED_PROMPTS = frozenset(
         "queue_youarenext",
         "queue_thereare",
         "queue_callswaiting",
-    } | QUEUE_NUMBER_PROMPTS.keys()
+    } | QUEUE_NUMBER_PROMPTS.keys() | CALLBACK_PROMPTS.keys()
 )
 
 OPTIONAL_PROMPT_TEXTS = frozenset({"phone_hours"})
@@ -783,7 +836,7 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         detail = ", ".join(f"{key}={value!r}" for key, value in invalid_models.items())
         raise ConfigError(f"Nicht unterstuetzte Whisper-Modellwahl: {detail}")
 
-    prompt_values = {**FOLLOWUP_PROMPTS, **{str(key): str(value) for key, value in prompts.items()}}
+    prompt_values = {**FOLLOWUP_PROMPTS, **CALLBACK_PROMPTS, **{str(key): str(value) for key, value in prompts.items()}}
     prompt_values.setdefault("menu_intro", DEFAULT_MENU_INTRO)
     missing_prompts = REQUIRED_PROMPTS - prompt_values.keys()
     if missing_prompts:
@@ -808,15 +861,14 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         raise ConfigError("Whisper-Heartbeat muss vor seiner Verfallszeit erneuert werden")
     max_attempts = int(whisper.get("maximale_versuche", 3))
     commander_ip = str(whisper.get("commander_ip", "")).strip()
+    commander_enabled = whisper.get("commander_aktiv", True)
+    if not isinstance(commander_enabled, bool):
+        raise ConfigError("[whisper].commander_aktiv muss true oder false sein")
     if commander_ip:
-        from ipaddress import ip_address
-
         try:
-            address = ip_address(commander_ip)
+            commander_ip = commander_address(commander_ip)
         except ValueError as exc:
-            raise ConfigError("[whisper].commander_ip muss eine IP-Adresse sein") from exc
-        if address.is_unspecified or address.is_multicast or getattr(address, "scope_id", None):
-            raise ConfigError("[whisper].commander_ip muss eine erreichbare Unicast-Adresse sein")
+            raise ConfigError(str(exc)) from exc
     commander_timeout = float(whisper.get("commander_timeout_sekunden", 15))
     if not 1 <= commander_timeout <= 60:
         raise ConfigError("[whisper].commander_timeout_sekunden muss zwischen 1 und 60 liegen")
@@ -933,6 +985,7 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         ivr_keys = validate_keys(raw.get("ivr_tasten", {}))
         control_api = ControlConfig.parse(raw.get("control_api", {}))
         names = phone_names(raw.get("nebenstellennamen", {}))
+        directory = Directory.parse(raw["telefonie"], names) if "telefonie" in raw else None
         routing_policy = RoutingPolicy.parse(raw.get("routing_policy", {}))
         if control_api.enabled:
             if statistics_pbx_id and statistics_pbx_id != control_api.pbx_id:
@@ -944,6 +997,7 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         control_api=control_api,
         routing_policy=routing_policy,
         phone_names=names,
+        directory=directory,
         statistics_pbx_id=statistics_pbx_id,
         ivr_keys=ivr_keys,
         menu_order=menu_order,
@@ -973,6 +1027,7 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
             red_ring_seconds=int(ivr.get("rotes_telefon_klingeldauer_sekunden", 20)),
             red_fallback_priority=int(ivr.get("rotes_telefon_queue_prioritaet", 100)),
             specialist_announcement=bool(ivr.get("fachstellen_ansage", False)),
+            **validate_contact({key: ivr.get(name, getattr(IVRConfig, key)) for key, name in CONTACT_FIELDS.items()}),
         ),
         recording=RecordingConfig(
             format=str(recording.get("format", "wav")),
@@ -1001,6 +1056,7 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
             max_attempts=max_attempts,
             commander_ip=commander_ip,
             commander_timeout=commander_timeout,
+            commander_enabled=commander_enabled,
         ),
         telepraxis=TelepraxisConfig(
             channel=str(_required(telepraxis, "kanal", "telepraxis")),
@@ -1314,8 +1370,10 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         raise ConfigError("Middleware enthaelt nicht eingerichtete Telefon-Nebenstellen: "
                           + ", ".join(sorted(unknown_middleware)))
     try:
+        if config.directory:
+            config.directory.validate(config)
         policy_for(config)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise ConfigError(str(exc)) from exc
     return config
 

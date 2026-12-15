@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 2.7
+Version: 3.2.2
 Changelog:
 - 2.4.1: Kokoro-Thorsten als Standard fuer lokale Ansagen ergaenzt.
 - 2.4.0: Webinterface integriert, Anrufsbaum und Super-Priority-Notfallweg freigegeben.
@@ -34,6 +34,59 @@ Changelog:
 -->
 
 # Changelog
+
+## 3.2.2
+
+- Der Webadmin speichert nur die geänderten Felder. Bei mehreren Änderungen am selben Feld gilt der zuletzt erfolgreich verarbeitete Wert. Andere Änderungen bleiben erhalten.
+- Mehrere Speicheraufträge werden nacheinander verarbeitet. Ein älterer Seitenstand allein führt zu keiner Ablehnung mehr. Eingaben, Rufnummern, Rufgruppen, Zugriffsrechte und der laufende Anlagenbetrieb werden weiterhin geprüft.
+- Der Webadmin aktualisiert die Telefonieübersicht auch bei Änderungen der KienzleFax-Konfiguration.
+
+## 3.2.1
+
+- Die [App-Telefonie](docs/CONTROL-V2-3.2.md) verwendet ausschließlich die logische Nebenstellennummer. Die Arbeitsplatzzuordnung, die frühere Socket-Kopplung und die zugehörigen Eingaben im Webadmin entfallen. Bestehende Schaltrechte für Normal und ROT bleiben getrennt.
+- Die gemeinsame Neueinrichtung mit `--mit-t2med` erfordert T2med ab 1.8 für die freie Telefonwahl. Eine noch aktive alte Telefonzuordnung möglichst vor dem Update auf Verzeichnisbetrieb umstellen. Frühere Telefonzugänge über Einzelkennungen sind danach unwirksam.
+- Der ausdrücklich passwortlos eingerichtete Webadmin erlaubt auch die T2med-Verwaltung und die Anzeige des SIP-Passworts auf Anforderung. Wer den freigegebenen Webadmin erreicht, hat volle Administratorrechte.
+
+## 3.2
+
+- [Kurze Rückrufaufnahme](docs/IVR.md) als direktes Ziel, bei voller normaler Warteschlange oder nach einstellbarer Wartezeit. Eigene Ansagen und optionaler Rückruf ohne Nachricht. Neue Einleitung bei geschlossener Telefonzeit.
+- [Control v2](docs/CONTROL-V2-3.2.md) unterstützt nach ausdrücklicher Umstellung die persönliche Telefonwahl aus dem aktuellen Nebenstellenverzeichnis. Rufgruppenrechte bleiben getrennt. Sitzungen und Aufträge sind an die jeweilige Nebenstelleninstanz gebunden.
+
+- Über Control v2 lässt sich eine Mobilnummer direkt als externes Ziel wählen, auch wenn sie bei einer Nebenstelle hinterlegt ist. Die Zuordnung bleibt privat. Die üblichen Wahlsperren gelten weiter.
+
+## 3.1
+
+- [Control v2 mit T2med 1.7](docs/CONTROL-V2-3.1.md) bündelt Verzeichnis, Gesprächssteuerung, Rufgruppen, Live-Zähler, Tagesstatistik und Belegungsprüfung über einen Dienstzugang je Installation.
+- Fon-Installer und Webadmin verwalten private Bind-IP, Quell-IP, Port, TLS und Einmalcode. Die Administratoren können Rechte einschränken, Konflikte einzeln bearbeiten und Zugänge sperren oder widerrufen.
+- Fon erfasst Tageswerte in der Zeitzone Europe/Berlin und kennzeichnet Erfassungslücken. Ein Update erhält bisherige Zugänge. Die Stilllegung ist ein eigener Schritt nach der erfolgreichen Probe.
+- Paket für Universalinstaller 1.13 mit Modulschnittstelle 1. Bei gemeinsamer Neueinrichtung zuerst Fon 3.1, danach T2med 1.7 installieren.
+
+## 3.0.2
+
+- [Automatische lokale Kopplung mit T2med](docs/CONTROL-V2-KOPPLUNG.md) für SIP-Telefone und externe Ziele. Der neue Verzeichniszugang liefert den Nebenstellenstatus auch ohne zugeordneten Arbeitsplatz.
+- Der Webadmin zeigt die letzte Kopplungsprüfung und bietet eine Reparatur mit gezielter Auswahl bei widersprüchlichen Zuordnungen an. Der Wechsel prüft Telefon- und Faxkanäle und bewahrt vorhandene Anlagenkennungen und Zugangsschlüssel.
+- Der bisherige AMI-Betrieb bleibt während der Vorbereitung aktiv. Erst die bestätigte Umstellung beschränkt das Konto auf Statistik. Bereits geschützte Anlagen bleiben eingeschränkt. Das Anlegen oder Entfernen einer externen Nebenstelle erfolgt innerhalb von Control v2.
+- Für die vollständige Kopplung sind der Middleware-Stand 1.6.2 und für die Übersicht ohne Telefon der App-Stand 3.9.3 vorgesehen. Beide Gegenstellen werden separat entwickelt. Universalinstaller 1.13 und Modulschnittstelle 1 bleiben verwendbar.
+
+## 3.0.1
+
+- [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) für den Universalinstaller 1.13 mit eigenständigem Menü, lesender Bestands- und Planprüfung, Einrichtung beider Zustellungsarten und optionaler T2med-Anbindung.
+- Das Update prüft die neue Python-Umgebung und die migrierte Konfiguration vor der Aktivierung. Vorhandene Einstellungen, relative Schlüsselpfade und pausierte Dienste bleiben erhalten. Eine Abschaltung im Fachmenü erfordert eine eigene Bestätigung.
+- Die Aktivierung prüft laufende Telefon- und Faxverbindungen. Bei einem Fehler stellt Fon den gesicherten Stand wieder her und erkennt einen unterbrochenen Wechsel beim nächsten Start.
+- Statusdatei nach erfolgreicher Funktionsprüfung, Modulmanifest, vollständige Dateiliste und Prüfung der mitgelieferten Binärdateien. Der Paketbestand lässt sich ohne Archivbau prüfen.
+
+## 3.0
+
+Lokales Testpaket für die gemeinsame Abnahme mit Kienzlefax 3.5.3 und T2med-asterisk.
+
+- Nebenstellen für SIP-Telefone und externe Ziele lassen sich im Webadmin verwalten. Die Basis übernimmt die Wahl, den Handyrückruf, die Gruppenangebote und die Vermittlung mit und ohne Rücksprache.
+- Im Installer und Webadmin lassen sich zusätzliche Eingangsnummern mit fünf Rufzielen einrichten. Auch die von Kienzlefax übernommene Hauptleitung ist im Webadmin bearbeitbar.
+- [Control v2](docs/TELEFONIE-3.0.md) liefert freigegebene Nebenstellen und Gesprächszustände. Die Mobilnummer bleibt in der Basis. Vor Aktivierung eines externen Telefons die Middleware auf v2 umstellen.
+- Der Webadmin listet Sondernummern unten links. 8803 führt direkt mit hoher Priorität in die Praxiswarteschlange und nutzt deren Einstellung für die Wartemusik.
+
+- Im Installer und im Webadministrator lassen sich IP-Adresse und Bearer-Token des Kienzledoku-Commanders konfigurieren. In der Webübersicht kann die Praxis zwischen Commander und lokaler Spracherkennung umschalten.
+- Die lokale Spracherkennung verwendet bei Neuinstallationen und Updates `faster-whisper 1.2.1` mit `PyAV 18.1.1`. Mit PyAV 19 brach die Verarbeitung bereits beim Öffnen der ersten WAV-Datei ab. Betroffen waren Anlagen ohne Commander sowie Anlagen, die bei einem Commander-Ausfall auf lokale Erkennung umschalteten.
+- Beim Start transkribiert der Worker eine mitgelieferte synthetische Sprachprobe lokal. Erst wenn die Erkennung Text liefert, meldet er sich beim Sprachmenü bereit. Das gilt auch bei eingerichtetem Commander.
 
 ## 2.7
 

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,6 +16,7 @@ import kienzlefon.webadmin as webadmin_module
 from kienzlefon.config import load_config
 from kienzlefon.prompts import PromptGenerator
 from kienzlefon.webadmin import WebAdminWorker, export_state
+from kienzlefon.worker import CommanderTranscriber
 
 
 def _web_config(path: Path, *, passwordless: bool = True) -> Path:
@@ -53,6 +55,107 @@ def _queue(worker: WebAdminWorker, job_id: str, value: dict) -> Path:
     path = worker.inbox / f"job-{job_id}.json"
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
+
+
+def test_commander_web_settings_apply_to_running_transcriber(app_config, tmp_path, monkeypatch, caplog):
+    admin = _worker(app_config, tmp_path)
+    state = admin.export()
+    local = MagicMock()
+    local.transcribe.return_value = "lokal"
+    audio = tmp_path / "synthetisch.wav"
+    audio.write_bytes(b"synthetische Aufnahme")
+    transcriber = CommanderTranscriber(app_config, local)
+    connect = MagicMock()
+    response = connect.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = b'{"text":"vom Commander"}'
+    monkeypatch.setattr("kienzlefon.worker.http.client.HTTPConnection", connect)
+
+    def save(ip, enabled, token="", remove=False):
+        nonlocal state
+        job_id = "1" * 32
+        path = _queue(admin, job_id, {
+            "action": "save_commander", "config_hash": state["config_hash"],
+            "revision": state["commander"]["revision"], "ip": ip, "enabled": enabled,
+            "token": token, "remove_token": remove,
+        })
+        assert admin.run_once()
+        assert not path.exists()
+        status = json.loads((admin.status_directory / f"{job_id}.json").read_text())
+        assert status["code"] == "einstellungen_aktuell", status
+        state = json.loads(admin.state_path.read_text())
+        assert state["commander"]["ip"] == ip and state["commander"]["enabled"] is enabled
+        if token:
+            assert token not in json.dumps([state, status]) + app_config.source.read_text()
+
+    def remote(ip, expected_token):
+        assert transcriber.transcribe(audio, "grund") == "vom Commander"
+        assert connect.call_args.args == (ip, 8185)
+        method, path, body, headers = connect.return_value.request.call_args.args
+        assert (method, path) == ("POST", "/v1/asr/final-block") and audio.read_bytes() in body
+        assert headers.get("Authorization") == (f"Bearer {expected_token}" if expected_token else None)
+
+    first, second = "192.0.2.42", "2001:db8::1"
+    save(first, True, "test-kommando-1")
+    remote(first, "test-kommando-1")
+    save(first, True, "test-kommando-ersatz")
+    remote(first, "test-kommando-ersatz")
+    save(first, False)
+    assert state["commander"]["token_set"]
+    connect.reset_mock()
+    assert transcriber.transcribe(audio, "grund") == "lokal"
+    connect.assert_not_called()
+    save(first, True)
+    remote(first, "test-kommando-ersatz")
+    save(second, True)
+    assert not state["commander"]["token_set"]
+    remote(second, None)
+    save(second, True, "test-kommando-2")
+    remote(second, "test-kommando-2")
+    response.status = 401
+    assert transcriber.transcribe(audio, "grund") == "lokal"
+    assert "test-kommando" not in caplog.text
+    response.status = 200
+    save(second, True, remove=True)
+    remote(second, None)
+
+
+def test_commander_rejects_invalid_edits_or_token_for_another_ip(app_config, tmp_path):
+    admin = _worker(app_config, tmp_path)
+    initial = admin.export()
+    old_text = app_config.source.read_text()
+    job = {"action": "save_commander", "config_hash": initial["config_hash"],
+           "revision": "", "ip": "192.0.2.42", "enabled": True, "token": "test-key", "remove_token": False}
+    for edit in ({"ip": ""}, {"ip": "kein-host"}, {"ip": "fe80::1%eth0"}, {"token": "test-key\nweiter"},
+                 {"remove_token": True}, {"token_ip": "192.0.2.43"}):
+        job_id = "2" * 32
+        path = _queue(admin, job_id, {**job, **edit})
+        assert admin.run_once()
+        status = (admin.status_directory / f"{job_id}.json").read_text()
+        assert json.loads(status)["code"] == "auftrag_abgelehnt" and "test-key" not in status
+        assert not path.exists() and not list(app_config.source.parent.glob("commander-token-*"))
+        assert app_config.source.read_text() == old_text
+
+
+def test_commander_upgrades_existing_ip_and_rolls_back_failed_save(app_config, tmp_path, monkeypatch):
+    admin = _worker(app_config, tmp_path)
+    legacy = app_config.source.read_text().replace('commander_ip = ""', 'commander_ip = "192.0.2.42"')
+    legacy = legacy.replace("commander_aktiv = true\n", "")
+    app_config.source.write_text(legacy)
+    secret = app_config.source.parent / "commander-token-192.0.2.42"
+    secret.write_bytes(b"synthetisch-alt\n")
+    state = admin.export()
+    assert state["commander"]["enabled"] and state["commander"]["token_set"]
+    def fail(_path):
+        raise OSError("Testabbruch vor dem Speichern")
+    monkeypatch.setattr(admin, "_replace_config", fail)
+    job_id = "3" * 32
+    _queue(admin, job_id, {"action": "save_commander", "config_hash": state["config_hash"],
+                          "revision": state["commander"]["revision"], "ip": "192.0.2.42",
+                          "enabled": False, "token": "synthetisch-neu", "remove_token": False})
+    assert admin.run_once()
+    assert json.loads((admin.status_directory / f"{job_id}.json").read_text())["code"] == "auftrag_abgelehnt"
+    assert app_config.source.read_text() == legacy and secret.read_bytes() == b"synthetisch-alt\n"
 
 
 def test_expired_override_is_not_effective(app_config) -> None:
@@ -137,7 +240,7 @@ def test_export_state_contains_only_sanitized_web_values(app_config, tmp_path: P
     }
     assert state["product"] == {
         "name": "kienzlefon.de",
-        "version": "2.7",
+        "version": "3.2.2",
         "author": "Dr. Thomas Kienzle",
         "url": "https://kienzlefon.de",
     }
@@ -758,6 +861,13 @@ def test_named_override_save_copies_current_manual_candidate(
     assert (directory / "manuell.wav").read_bytes() == b"current-manual-candidate"
     assert saved["source"] == "manuell"
     assert saved["manual_available"] is True
+    for digit, change in (("6", {"priority": 0}), ("7", {"name": "Bearbeitet"})):
+        _queue(worker, digit * 32, {"action": "save_override_preset", "preset_id": saved["id"], **change})
+        assert worker.run_once()
+    latest, = worker.export()["override_presets"]
+    assert latest["name"] == "Bearbeitet" and latest["priority"] == 0
+    assert latest["announcement"] == saved["announcement"] and latest["source"] == "manuell"
+    assert (directory / "manuell.wav").read_bytes() == b"current-manual-candidate"
 
 
 def test_worker_keeps_tts_and_accepted_wav_for_recorded_override_preset(
@@ -822,7 +932,7 @@ def test_separate_installer_and_php_have_valid_syntax() -> None:
         )
         assert "No syntax errors" in result.stdout
     installer = Path("kienzlefon-webinterface-installer.sh").read_text(encoding="utf-8")
-    assert 'VERSION="2.7"' in installer
+    assert 'VERSION="3.2.2"' in installer
     assert '--from-main-installer) confirmed="y"' in installer
     assert "d ${RUNTIME_DIR}/audio 0750 root ${WEB_GROUP} -" in installer
     assert "DirectoryNotEmpty=${RUNTIME_DIR}/inbox" in installer
@@ -954,6 +1064,8 @@ def test_web_installer_restores_volatile_state_on_every_boot() -> None:
         "cat >/etc/systemd/system/kienzlefon-webinterface-refresh.path",
         refresh_start,
     )
+    worker_unit = installer[installer.index("cat >/etc/systemd/system/kienzlefon-webinterface-worker.service"):refresh_start]
+    assert "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" in worker_unit
     refresh_unit = installer[refresh_start:refresh_end]
     standalone_start = installer.index(
         "cat >/etc/systemd/system/kienzlefon-webinterface.service"
@@ -996,7 +1108,7 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
         }}},
         "product": {
             "name": "kienzlefon.de",
-            "version": "2.7",
+            "version": "3.2.2",
             "author": "Dr. Thomas Kienzle",
             "url": "https://kienzlefon.de",
         },
@@ -1145,11 +1257,12 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
     assert 'data-ivr-key="rot"' in result.stdout
     assert 'data-page="routing">Rufgruppen</button>' in result.stdout
     assert 'data-routing-extension="201" data-routing-route="specialist"' in result.stdout
-    assert 'value="all" checked' in result.stdout and 'Nur ausgewählte Arbeitsplätze' in result.stdout
+    for obsolete in ("Arbeitspl", "workplace", "t2med-pairing", "repair_t2med", "enable_calls", "client_ids"):
+        assert obsolete not in result.stdout
     assert 'data-phone-name="201" maxlength="128" required value="Empfang"' in result.stdout
-    assert 'kein nutzbarer Schaltzugang' in result.stdout
+    assert 'Schaltrechte unter' in result.stdout
     assert "Keine Taste" in result.stdout
-    assert "Kienzlefon 2.7" in result.stdout
+    assert "Kienzlefon 3.2.2" in result.stdout
     assert "kienzlefon.de" in result.stdout
     assert "Dr. Thomas Kienzle" in result.stdout
     assert "Genau diese Ansage aufnehmen" in result.stdout
@@ -1215,6 +1328,7 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
     source = app_config.source
     local = _set_toml_value(source.read_text(), "control_api", "credentials_file", str(tmp_path / "credentials"))
     source.write_text(local.replace("queue_nebenstellen_anzahl = 1", "queue_nebenstellen_anzahl = 2"))
+    source.write_text(source.read_text().replace("[routing_policy]", '[routing_policy]\nworkplace_mode = "selected"\nworkplace_ids = ["platz-2"]'))
     control_setup.enable_local(load_config(source), "test-pbx")
     config = load_config(source)
     control_setup.ensure_credentials(config)
@@ -1240,21 +1354,20 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
         cfg, p, journal.directory, asterisk_dir=tmp_path, **kw))
     state = worker.export()
     view = state["routing_policy"]
-    assert view["writing_access"] == {"middleware": ["empfang-1"]}
-    assert view["workplace_mode"] == "all"
+    assert set(view) == {"members", "remote_enabled", "labels"}
     members = view["members"]
     members["201"]["normal"].update(can_enable=True, can_disable=True)
-    policy = {"remote_enabled": True, "members": members, "workplace_mode": "selected", "workplace_ids": ["platz-2"]}
+    policy = {"remote_enabled": True, "members": members}
     action = {"action": "save_routing_policy", "policy": policy}
     _queue(worker, "a" * 32, {**action, "config_hash": state["config_hash"]})
     worker.run_once()
     config = load_config(source)
-    assert config.routing_policy.workplace_ids == ("platz-2",)
+    assert config.routing_policy.routing_allowlist == ("platz-2",)
+    assert "workplace_" not in source.read_text()
     controller.refresh(config)
     controller.set_local_member(config, controller.view(config, journal.load()["epoch"])[0]["revision"], "normal", "201", False)
     before = journal.load()
-    old_tab = {**action, "policy": {"members": members, "remote_enabled": True}}
-    _queue(worker, "b" * 32, {**old_tab, "config_hash": worker.export()["config_hash"],
+    _queue(worker, "b" * 32, {"action": "save_routing_policy", "config_hash": state["config_hash"],
                               "names": {"201": "Empfang"}})
     worker.run_once()
     saved = load_config(source)
@@ -1268,6 +1381,14 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
     ext = next(item for item in controller.view(saved, before["epoch"])[1] if item["id"] == "201")
     assert ext["label"] == worker.export()["routing_policy"]["labels"]["201"] == "Empfang"
     assert ext["routing"]["normal"] is False and ext["routing"]["permissions"]["normal"]["can_enable"]
+    _queue(worker, "c" * 32, {"action": "save_routing_policy",
+                              "policy": {"members": {"201": {"normal": {"can_disable": False}}}}})
+    assert worker.run_once()
+    updated = load_config(source)
+    grants = updated.routing_policy.members["201"]["normal"]
+    assert grants.can_enable and not grants.can_disable
+    assert updated.routing_policy.routing_allowlist == ("platz-2",)
+    assert updated.phone_names == saved.phone_names and updated.routing_policy.remote_enabled
     original = source.read_bytes()
     for index, names in enumerate(({"201": " "}, {"201": "Empfang\nEG"}, {"11111111": "Fremd"}), start=1):
         _queue(worker, str(index) * 32, {**action, "config_hash": worker.export()["config_hash"], "names": names})
@@ -1325,7 +1446,7 @@ def test_google_rate_preview_and_save_are_separate(app_config, tmp_path, monkeyp
             "voice": state["tts"]["google_voice"]}
     before = settings.read_bytes()
     for digit, action in (("a", "preview_google_rate"), ("b", "save_google_rate"), ("c", "save_google_rate")):
-        _queue(worker, digit * 32, {**base, "action": action})
+        _queue(worker, digit * 32, {**base, "action": action, "rate": 1.3 if digit == "c" else 1.2})
         worker.run_once()
         status = json.loads((worker.status_directory / (digit * 32 + ".json")).read_text())
         if digit == "a":
@@ -1333,12 +1454,164 @@ def test_google_rate_preview_and_save_are_separate(app_config, tmp_path, monkeyp
             assert (worker.runtime_path / "audio" / ("google-" + digit*32 + ".wav")).is_file()
             assert settings.read_bytes() == before
         else:
-            assert status["code"] == ("einstellungen_aktuell" if digit == "b" else "auftrag_abgelehnt")
+            assert status["code"] == "einstellungen_aktuell"
     assert settings.read_bytes() == before
     saved = load_config(app_config.source)
-    assert saved.tts.google_rate == 1.2
+    assert saved.tts.google_rate == 1.3
     speech = PromptGenerator(saved)._google_command("Praxis", tmp_path / "out.wav")
-    assert speech[speech.index("--speaking-rate") + 1] == "1.2"
+    assert speech[speech.index("--speaking-rate") + 1] == "1.3"
     assert settings.stat().st_mode & 0o777 == 0o600
     assert len(seen) == 1 and seen[0][seen[0].index("--speaking-rate") + 1] == "1.2"
     assert "synthetic-secret" not in worker.state_path.read_text()
+
+
+def test_passwordless_lan_full_admin_uses_session_and_explicit_password_reveal(tmp_path, app_config):
+    """Simulate a private LAN connection inside a local PHP test server."""
+    import http.client
+    import socket
+    import time
+    from urllib.parse import urlencode
+
+    php = shutil.which("php")
+    if not php:
+        pytest.skip("PHP CLI fehlt")
+    worker = _worker(app_config, tmp_path)
+    for name in ("inbox", "sessions", "status"):
+        (worker.runtime_path / name).mkdir(parents=True, exist_ok=True)
+    state = worker.export()
+    assert state["auth_ready"] and not state["auth_required"]
+    book = {"revision": "new", "phones": [
+        {"extension": "201", "kind": "sip", "password": "only-201"},
+        {"extension": "202", "kind": "sip", "password": "only-202"},
+        {"extension": "300", "kind": "external", "password": ""}]}
+    (worker.runtime_path / "telefonie.json").write_text(json.dumps(book))
+    router = tmp_path / "router.php"
+    router.write_text("""<?php
+        $_SERVER['SERVER_ADDR'] = '10.9.0.1';
+        $_SERVER['REMOTE_ADDR'] = '10.9.0.2';
+        require getenv('ADMIN_PHP');
+    """)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    process = subprocess.Popen([php, "-S", f"127.0.0.1:{port}", str(router)], cwd=tmp_path,
+                               env={**os.environ, "KZF_WEB_RUNTIME": str(worker.runtime_path),
+                                    "ADMIN_PHP": str(Path("webinterface/admin.php").resolve())},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        headers = {}
+        def request(path, body=None, mime="application/x-www-form-urlencoded"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            try:
+                conn.request("GET" if body is None else "POST", path, body, {**headers, "Content-Type": mime})
+                response = conn.getresponse()
+                if response.getheader("Set-Cookie"):
+                    headers["Cookie"] = response.getheader("Set-Cookie").partition(";")[0]
+                return response.status, response.read().decode()
+            finally:
+                conn.close()
+
+        for _ in range(100):
+            try:
+                status, page = request("/")
+                break
+            except ConnectionRefusedError:
+                time.sleep(.02)
+        else:
+            pytest.fail("Lokaler PHP-Testdienst nicht bereit")
+        assert status == 200 and "Ohne Kennwort" in page and "only-201" not in page
+        assert "password" not in request("/?api=telefonie")[1]
+        secret = "/?api=sip-password"
+        invite = json.dumps({"action": "control_link", "operation": "issue"})
+        query = urlencode({"extension": "201", "revision": "new"})
+        assert request(secret, query)[0] == 403
+        assert request("/?api=job", invite, "application/json")[0] == 403
+        headers["X-CSRF-Token"] = re.search(r'const csrf = "([a-f0-9]{64})"', page)[1]
+        assert request(secret, "extension=201&revision=old")[0] == 409
+        assert request(secret, "extension=300&revision=new")[0] == 404
+        assert json.loads(request(secret, query)[1]) == {"password": "only-201"}
+        status, response = request("/?api=job", invite, "application/json")
+        assert status == 202
+        code = json.loads(response)["invite"]
+        job, = worker.inbox.glob("job-*.json")
+        assert code not in job.read_text() and json.loads(job.read_text())["code_sha256"] == hashlib.sha256(code.encode()).hexdigest()
+        state["auth_required"] = True
+        worker.state_path.write_text(json.dumps(state))
+        assert request(secret, query)[0] == 401
+        assert request("/?api=job", invite, "application/json")[0] == 401
+    finally:
+        process.terminate()
+        process.wait(timeout=4)
+
+
+def test_queued_web_edits_merge_at_processing_time(app_config, tmp_path, monkeypatch):
+    worker = _worker(app_config, tmp_path)
+    monkeypatch.setattr(worker, "_update_dialplan", lambda: None)
+    old = worker.export()["config_hash"]
+    edits = [
+        {"schedules": {"telefonzeiten": {"montag": ["09:00-11:00"]}},
+         "contact": {"callback_timeout": 135}, "override": {"block_phone_hours": True}},
+        {"schedules": {"telefonzeiten": {"dienstag": ["09:30-11:00"]}},
+         "contact": {"callback_without_message": True}, "override": {"announcement": "Hinweis."}},
+        {"schedules": {"telefonzeiten": {"montag": []}},
+         "contact": {"callback_timeout": 155}, "override": {"block_phone_hours": False}},
+    ]
+    for pos, edit in enumerate(edits):
+        path = _queue(worker, "cba"[pos] * 32, {"action": "save", **({"config_hash": old} if pos else {}), **edit})
+        os.utime(path, (1000 + pos, 1000 + pos))
+    for pos, digit in enumerate("cba"):
+        assert worker.run_once()
+        status = json.loads((worker.status_directory / (digit * 32 + ".json")).read_text())
+        assert status["code"] in {"ansagen_aktuell", "einstellungen_aktuell"}, status
+        if not pos:
+            assert tomllib.loads(app_config.source.read_text())["telefonzeiten"]["montag"] == ["09:00-11:00"]
+    config = load_config(app_config.source)
+    times = tomllib.loads(app_config.source.read_text())["telefonzeiten"]
+    assert times["montag"] == [] and times["dienstag"] == ["09:30-11:00"]
+    assert config.ivr.callback_timeout == 155 and config.ivr.callback_without_message
+    assert config.override.announcement == "Hinweis." and not config.override.block_phone_hours
+    before = app_config.source.read_bytes()
+    for key, invalid in (("1", {"contact": {"callback_timeout": 0}}),
+                         ("2", {"schedules": {"telefonzeiten": {"fremd": []}}})):
+        _queue(worker, key * 32, {"action": "save", **invalid})
+        assert worker.run_once()
+        assert app_config.source.read_bytes() == before
+
+
+def test_commander_preserves_target_and_secret_on_partial_edits(app_config, tmp_path):
+    worker = _worker(app_config, tmp_path)
+    for digit, fields in (("1", {"ip": "192.0.2.55", "enabled": True}),
+                          ("2", {"token": "test-key", "token_ip": "192.0.2.55"}),
+                          ("3", {"enabled": False, "revision": "old"}),
+                          ("4", {"ip": "192.0.2.56"}),
+                          ("5", {"remove_token": True, "token_ip": "192.0.2.55"})):
+        _queue(worker, digit * 32, {"action": "save_commander", **fields})
+        assert worker.run_once()
+        status = json.loads((worker.status_directory / (digit * 32 + ".json")).read_text())
+        assert status["code"] == ("auftrag_abgelehnt" if digit == "5" else "einstellungen_aktuell")
+    cfg = load_config(app_config.source)
+    assert cfg.whisper.commander_ip == "192.0.2.56" and not cfg.whisper.active_commander_ip
+    assert (cfg.source.parent / "commander-token-192.0.2.55").read_text().strip() == "test-key"
+    assert "test-key" not in worker.state_path.read_text()
+
+
+def test_setting_first_commander_ip_alone_keeps_unchecked_switch_off(app_config, tmp_path):
+    worker = _worker(app_config, tmp_path)
+    assert not worker.export()["commander"]["enabled"]
+    _queue(worker, "f" * 32, {"action": "save_commander", "ip": "192.0.2.45"})
+    assert worker.run_once()
+    saved = load_config(app_config.source)
+    assert saved.whisper.commander_ip == "192.0.2.45"
+    assert not saved.whisper.commander_enabled
+
+
+def test_regenerating_prompts_without_edits_leaves_config_in_place(app_config, tmp_path, monkeypatch):
+    worker = _worker(app_config, tmp_path)
+    generate = MagicMock()
+    monkeypatch.setattr(worker, "_generate_prompts", generate)
+    original = app_config.source.stat()
+    _queue(worker, "f" * 32, {"action": "save"})
+    assert worker.run_once()
+    generate.assert_called_once_with("f" * 32, final_status=False)
+    assert app_config.source.stat().st_ino == original.st_ino
+    assert app_config.source.stat().st_mtime_ns == original.st_mtime_ns

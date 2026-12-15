@@ -47,6 +47,13 @@ class CallType(StrEnum):
     ERROR = "kienzlefon_error"
 
 
+SHORT_CALLBACKS = {
+    "callback_direct": "Rückruf – direkt",
+    "callback_full": "Rückruf – Warteschlange voll",
+    "callback_timeout": "Rückruf – Wartezeit überschritten",
+}
+
+
 @dataclass(frozen=True)
 class ClaimedCall:
     call_id: str

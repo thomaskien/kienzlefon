@@ -150,7 +150,7 @@ def test_lookup_has_finite_budget_and_is_disabled_without_module(app_config):
 
 
 def good_request(config):
-    return dict(request_id="19fde016-4214-43e6-9cbf-d875e9ff4b59", client_id="empfang-1",
+    return dict(request_id="19fde016-4214-43e6-9cbf-d875e9ff4b59",
                 extension="201", endpoint="201", number="023311234567")
 
 
@@ -168,7 +168,7 @@ def test_c2d_uses_real_endpoint_and_correct_provider(app_config):
 @pytest.mark.parametrize("field,value", [
     ("endpoint", "299"), ("extension", "777"), ("request_id", "bad"),
     ("number", "201"), ("number", "SIP/user@example.org"), ("number", "0233&Local/x"),
-    ("number", "0900123456"), ("client_id", "x\r\nAction: Originate"),
+    ("number", "0900123456"), ("extension", "201\r\nAction: Originate"),
 ])
 def test_c2d_rejects_invalid_or_forbidden_requests(app_config, field, value):
     config = enabled(app_config, click_to_dial=True, extensions=("201",))

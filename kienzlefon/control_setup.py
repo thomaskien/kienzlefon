@@ -48,8 +48,8 @@ def render_policy(text: str, policy: RoutingPolicy, names: dict[str, str] | None
         if not omit:
             body.append(line)
     encoded = ["[routing_policy]", f"remote_enabled = {str(policy.remote_enabled).lower()}"]
-    encoded.extend((f"workplace_mode = {json.dumps(policy.workplace_mode)}",
-                    f"workplace_ids = {json.dumps(list(policy.workplace_ids))}"))
+    if policy.routing_allowlist is not None:
+        encoded.append(f"routing_allowlist = {json.dumps(policy.routing_allowlist)}")
     for extension, routes in policy.export()["members"].items():
         for route, member in routes.items():
             encoded.extend(("", f'[routing_policy.members."{extension}".{route}]'))
@@ -83,7 +83,7 @@ def write_policy(config: AppConfig, policy: RoutingPolicy, directory: Path = STA
             raise ValueError("Konfigurationsstand hat sich geändert. Bitte neu laden.")
         updated = render_policy(content.decode("utf-8"), policy, names)
         sync = nullcontext() if names is None else apply_names(
-            asterisk_dir, managed_phones(replace(config, phone_names=names)))
+            asterisk_dir, replace(config, phone_names=names).sip_names)
         with sync:
             private_write(source, updated, source.stat().st_mode & 0o777)
 
@@ -168,7 +168,7 @@ def provision(config: AppConfig, etc: Path) -> None:
     private_write(managed, (
         f"; Verwaltet von Kienzlefon\n[{ACCOUNT}]\nsecret={secret}\n"
         f"deny=0.0.0.0/0\ndeny=::/0\npermit={host}/{host.max_prefixlen}\n"
-        "read=system,call,agent,dialplan,reporting\nwrite=call,agent,reporting\n"
+        "read=system,call,agent,dialplan,reporting,user\nwrite=call,agent,reporting,originate\n"
     ), 0o640)
     if not manager.exists() or planned != original:
         private_write(manager, planned, (manager.stat().st_mode & 0o777) if manager.exists() else 0o640)
@@ -185,7 +185,7 @@ def provision(config: AppConfig, etc: Path) -> None:
 def register(config: AppConfig, identifier: str, clients: list[str] | None, token_file: Path) -> None:
     if not CLIENT.fullmatch(identifier) or (clients is not None and
             (not clients or any(not CLIENT.fullmatch(client) for client in clients))):
-        raise ValueError("Ungültige Identität oder Arbeitsplatzkennung")
+        raise ValueError("Ungültige Identität oder Schaltkennung")
     path = config.control_api.credentials_file
     identities = credentials(path) if path.exists() else {}
     # Rotating without --client keeps the existing ceiling, including a read-only identity.
@@ -270,7 +270,7 @@ def main() -> None:
     sub.add_parser("sync-names")
     token = sub.add_parser("register")
     token.add_argument("--id", required=True)
-    token.add_argument("--client", action="append", help="Zugang auf diese Platz-ID beschränken (wiederholbar)")
+    token.add_argument("--client", action="append", help="Zugang auf diese Rufgruppenkennung beschränken (wiederholbar)")
     token.add_argument("--token-file", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -285,7 +285,7 @@ def main() -> None:
             preflight(config)
         elif args.command == "sync-names":
             with Journal(STATE_DIR).locked():
-                phones = managed_phones(load_config(args.config))
+                phones = load_config(args.config).sip_names
                 with apply_names(args.asterisk_dir, phones, force_reload=True):
                     pass
         else:

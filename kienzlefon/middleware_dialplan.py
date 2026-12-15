@@ -7,9 +7,13 @@ if TYPE_CHECKING:
     from .config import AppConfig
 
 
-def render_middleware(config: AppConfig) -> str:
+def render_middleware(config: AppConfig, *, statistics_only=False) -> str:
     options = config.middleware
-    lookup = options.enabled and options.lookup and options.lookup_available
+    from .middleware import read_connection
+    paired = statistics_only or (config.source.parent / "t2med-pairing.json").exists()
+    if options.enabled and config.control_api.enabled and not paired:
+        paired = bool((read_connection(config.source.parent) or {}).get("call_control"))
+    lookup = options.enabled and options.lookup and options.lookup_available and not (config.mobile_extensions or paired)
     # Keep a harmless return context even when disabled, so a dialplan reload
     # never leaves a previously entered external route pointing at a missing sub.
     hook = """[kienzlefon-lookup]

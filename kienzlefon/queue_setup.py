@@ -55,7 +55,8 @@ def audio_report(config: AppConfig) -> list[str]:
 def verify(config: AppConfig) -> None:
     for context, markers in {
         "kfx-phone-queue": ("kienzlefon-queue-dispatch", "enter", "de_kienzlefon"),
-        MEMBER_CONTEXT: ("kienzlefon-queue-dispatch", "KF_QUEUE_RING_SECONDS", "Dial(PJSIP/"),
+        MEMBER_CONTEXT: ("kienzlefon-queue-dispatch", "KF_QUEUE_RING_SECONDS",
+                         "kienzlefon-member-dial" if config.directory else "Dial(PJSIP/"),
     }.items():
         output = _cli("dialplan show " + context)
         if not all(marker in output for marker in markers):
@@ -66,9 +67,17 @@ def verify(config: AppConfig) -> None:
         weight = 0 if name == config.ivr.queue_name else config.special_queue.weight
         if "'ringall' strategy" not in output or f"W:{weight}," not in output:
             raise ValueError(f"Queue {name}: Strategie oder Prioritaet nicht geladen")
-        for number in range(first, first + (0 if config.control_api.enabled else config.asterisk.queue_extension_count)):
+        numbers = range(first, first + (0 if config.control_api.enabled else config.asterisk.queue_extension_count))
+        if config.directory and not config.control_api.enabled:
+            from .telephony_policy import policy_for
+            policy = policy_for(config)
+            group = "normal" if name == config.ivr.queue_name else "specialist"
+            numbers = sorted(map(int, policy.defaults()[group]))
+        for number in numbers:
             lines = [line for line in output.splitlines() if member_interface(str(number)) in line]
             penalty = number - first if name == config.ivr.queue_name else 0
+            if config.directory:
+                penalty = policy.members[str(number)][group].penalty
             if len(lines) != 1 or "(ringinuse disabled)" not in lines[0]:
                 raise ValueError(f"Queue {name}: Rufzyklen fuer Telefon {number} nicht geladen")
             found = re.search(r"with penalty (\d+)", lines[0])

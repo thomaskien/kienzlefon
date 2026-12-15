@@ -53,7 +53,7 @@ def _cli(command: str) -> str:
 
 
 def preflight(config: AppConfig, etc: Path = Path("/etc/asterisk")) -> None:
-    if not config.middleware.enabled:
+    if not config.middleware.enabled and not config.directory:
         return
     resolve_transfer_features(etc)
     for action in ("Getvar", "BlindTransfer", "Atxfer", "CancelAtxfer", "PlayDTMF"):
@@ -73,7 +73,7 @@ def preflight(config: AppConfig, etc: Path = Path("/etc/asterisk")) -> None:
 
 
 def verify(config: AppConfig) -> None:
-    if not config.middleware.enabled:
+    if not config.middleware.enabled and not config.directory:
         return
     contexts = {
         "kienzlefon-transfer": ("kienzlefon-transfer-check", "_XX"),
@@ -83,6 +83,9 @@ def verify(config: AppConfig) -> None:
         "kienzlefon-outbound": ("kienzlefon-transfer-progress", "KZF_DIAL_ALLOWED=0"),
         "kfx-phone-queue": ("kienzlefon-transfer-caller", "b(kienzlefon-transfer-"),
     }
+    if config.directory:
+        contexts.update({"kzf-call": ("KF3Stage", "kzf-dial"), "kzf-transfer": ("returning", "priority_queue"),
+                         "kzf-out": ("kfx_external_capacity", "KZF_DIAL_ALLOWED")})
     for context, markers in contexts.items():
         output = _cli("dialplan show " + context)
         if not all(marker in output for marker in markers):

@@ -367,7 +367,7 @@ def test_http_api_scopes_commands_and_known_replays(enabled, tmp_path):
             assert not rights["specialist"]["can_enable"] and not rights["specialist"]["can_disable"]
             for selected in (("platz-neu-1",), ()):
                 limited = replace(config, routing_policy=replace(config.routing_policy,
-                                  workplace_mode="selected", workplace_ids=selected))
+                                  routing_allowlist=selected))
                 service.config = limited
                 service.controller.refresh(limited)
                 assert exchange("GET", scope, practice)[1]["client_ids"] == list(selected)
@@ -510,3 +510,8 @@ def test_current_local_participation_independent_of_remote_permissions(enabled):
         controller.set_local_member(config, next_view["revision"], "normal", "202", False)
     with pytest.raises(ValueError, match="zugelassen"):
         controller.set_local_member(config, next_view["revision"], "specialist", "201", True)
+    # The Webadmin supplies the desired state, with no snapshot prerequisite.
+    with pytest.raises(ValueError, match="letzte"):
+        controller.set_local_member(config, None, "normal", "202", False)
+    controller.set_local_member(config, None, "normal", "201", True)
+    assert set(json.loads(confirmed.read_text())["members"]["normal"]) == {"201", "202"}

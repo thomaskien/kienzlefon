@@ -50,6 +50,17 @@ def package(tmp_path_factory):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     (source / "kienzlefon/verweis.py").symlink_to(source / ".env")
+    if os.environ.get("KZF_TEST_OHNE_ARCHIV") == "1":
+        listing = subprocess.check_output(["/bin/bash", source / "scripts/pack.sh", "--pruefen", "--dateiliste"],
+                                          cwd=work, text=True)
+        assert set(listing.splitlines()) == set((ROOT / INVENTORY).read_text().splitlines()) | additions.keys()
+        tree = work / "geprüfte Dateien"
+        for name in listing.splitlines():
+            target = tree / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, target)
+        (tree / INVENTORY).write_text(listing)
+        return tree
     archive = work / "kienzlefon.tar.gz"
     subprocess.run(["/bin/bash", source / "scripts/pack.sh", "--output", archive],
                    cwd=work, check=True)
@@ -66,6 +77,8 @@ def package(tmp_path_factory):
 
 @pytest.fixture
 def unpacked(package, tmp_path):
+    if package.is_dir():
+        return shutil.copytree(package, tmp_path / "kienzlefon")
     with tarfile.open(package) as bundle:
         bundle.extractall(tmp_path, filter="data")
     return tmp_path / "kienzlefon"

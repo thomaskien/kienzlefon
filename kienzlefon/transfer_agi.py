@@ -13,6 +13,8 @@ from .dialing import decide_number
 
 def staff_extensions(config: AppConfig) -> tuple[str, ...]:
     """Only enabled, explicitly approved physical employee phones; no AI/service/fax."""
+    if config.directory:
+        return tuple(sorted(set(config.directory.phones) & set(config.middleware.extensions)))
     first = config.asterisk.first_queue_extension
     phones = {str(n) for n in range(first, first + config.asterisk.queue_extension_count)}
     phones.update(entry.extension for entry in config.standalone_extensions)
@@ -28,15 +30,13 @@ class TransferRoute:
     caller_id: str
 
 
-def validate_transfer(config: AppConfig, *, request_id: str, client_id: str,
+def validate_transfer(config: AppConfig, *, request_id: str,
                       extension: str, source_uid: str, mode: str,
                       target_type: str, target: str, dialed: str) -> TransferRoute:
     if not config.middleware.enabled or extension not in staff_extensions(config):
         raise ValueError("Mitarbeiter-Nebenstelle nicht fuer Vermittlung freigegeben")
     if str(uuid.UUID(request_id)) != request_id.lower():
         raise ValueError("Ungueltige RequestId")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", client_id):
-        raise ValueError("Ungueltige Client-ID")
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", source_uid):
         raise ValueError("Ungueltige Mitarbeiter-Uniqueid")
     if mode not in {"blind", "attended"} or target_type not in {"internal", "external"}:
@@ -49,6 +49,9 @@ def validate_transfer(config: AppConfig, *, request_id: str, client_id: str,
         return TransferRoute(target, target, "")
     if target in config.local_extensions or not decide_number(config.dial_rules, target).allowed:
         raise ValueError("Externe Zielrufnummer nicht freigegeben")
+    if config.directory:
+        from .directory import outbound
+        return TransferRoute(target, *outbound(config, extension))
     first = config.asterisk.first_queue_extension
     queue = {str(n) for n in range(first, first + config.asterisk.queue_extension_count)}
     route = config.asterisk.direct_queue if extension in queue else (
@@ -74,7 +77,6 @@ def main() -> None:
         route = validate_transfer(
             config,
             request_id=channel.get_variable("KF_TRANSFER_ID"),
-            client_id=channel.get_variable("KF_TRANSFER_CLIENT"),
             extension=channel.get_variable("KF_TRANSFER_EXTENSION"),
             source_uid=channel.get_variable("KF_TRANSFER_SOURCE_UID"),
             mode=channel.get_variable("KF_TRANSFER_MODE"),

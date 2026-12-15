@@ -486,7 +486,7 @@ def test_kombi_configures_exports_and_updates_same_ami_credentials(app_config, t
                         '[{"addr_info":[{"local":"127.0.0.1"},{"local":"192.0.2.1"}]}]')
 
     def cli(action):
-        monkeypatch.setattr(setup.sys, "argv", ["kienzlefon-middleware", action, "--kombi",
+        monkeypatch.setattr(setup.sys, "argv", ["kienzlefon-middleware", action, "--kombi", "--legacy-ami",
                             "--config", str(app_config.source), "--asterisk-dir", str(etc)])
         setup.main()
 

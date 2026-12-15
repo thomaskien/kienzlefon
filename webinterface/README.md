@@ -1,11 +1,35 @@
-# Kienzlefon-Webinterface in Kienzlefon 2.7
+# Kienzlefon-Webinterface in Kienzlefon 3.2.2
 
 Das Webinterface gehoert zur Kienzlefon-Hauptversion und besitzt keine eigene
 Produktversion mehr. Der Hauptinstaller aktualisiert eine vorhandene
-Webinterface-Installation automatisch; bei einer Erstinstallation bleibt die
-Aktivierung optional. Technisch besteht es weiterhin aus einer
+Webinterface-Installation automatisch und behält Zugang, Bindung und TLS-Einstellungen bei.
+Bei eigenständiger Erstinstallation bleibt die Aktivierung optional. Technisch besteht es weiterhin aus einer
 einzelnen PHP-Datei und einem privilegierten, positivlistenbasierten Systemdienst. PHP kann die
 geschützte Kienzlefon-TOML weder lesen noch direkt verändern.
+
+## Telefonie
+
+Unter **Nebenstellen** werden interne Telefone und externe Ziele verwaltet. Der Admin sieht die hinterlegte Mobilnummer und wählt die Absenderrufnummer aus. Der Bereich **Eingangsrufnummern** enthält auch die Hauptleitung von Kienzlefax. Vor dem Löschen einer direkt angewählten Nebenstelle muss die zugehörige Rufnummer ein anderes Ziel erhalten. Die aktuelle Teilnahme und die Standardbesetzung bleiben unter **Rufgruppen** einstellbar. [Beispiel und Anbindung der Middleware](../docs/TELEFONIE-3.0.md)
+
+## Anrufsbaum
+
+Der Bereich **Persönlicher Praxiskontakt** bietet Warteschlange oder kurze Rückrufaufnahme sowie getrennte Grenzen für Anzahl und Wartezeit. Unter **Ansagen** lassen sich die drei Texte ändern. [Details](../docs/IVR.md)
+
+## T2med-Verbindung
+
+Für die [Telefonwahl](../docs/CONTROL-V2-3.2.md) die App-Telefonie für alle aktuellen und künftigen Nebenstellen erlauben. Benutzer wählen anschließend beispielsweise **300 Hausbesuch** direkt in der App. Die private Mobilnummer bleibt in Fon.
+
+Nach der Einrichtung zeigt **T2med · Control v2** die eigene Bind-IP, die erlaubte Quell-IP, Port und Zertifikatfingerabdruck. Ein neuer Einmalcode ersetzt den vorherigen unbenutzten Code. Nach der Kopplung **Zugänge aktualisieren** wählen.
+
+Die Freigaben gelten für den Dienst der jeweiligen Installation. **Sperren** wirkt vorübergehend. **Zugang widerrufen** entfernt die Installation. Unter **Separate Schaltrechte für Rufgruppen** erscheinen ausschließlich von der Middleware angeforderte Bedienerkennungen. Ein Telefonwechsel verändert diese Rechte nicht.
+
+Bei **Telefonwahl ausstehend** den Verzeichnismodus in T2med 1.8 prüfen und bestätigen. Eine bisherige AMI-Anbindung erst nach erfolgreicher Prüfung stilllegen.
+
+## Zugriff ohne Kennwort
+
+Wenn der Installer den passwortlosen Modus ausdrücklich aktiviert hat, stehen alle Verwaltungsfunktionen zur Verfügung. Jeder mit Zugriff kann SIP-Passwörter anzeigen und T2med koppeln, sperren oder widerrufen. Den Zugang nur für vertrauenswürdige Geräte freigeben. Im unverschlüsselten Praxis-LAN werden abgerufene Kennwörter und Einmalcodes über HTTP übertragen. Für verschlüsselte Verbindungen HTTPS oder WireGuard verwenden.
+
+Unter **Nebenstellen** bei einem SIP-Telefon **Bearbeiten** und anschließend **Anzeigen** wählen. Nur dann lädt der Browser das einzelne Kennwort. **Verbergen** leert das Feld. Providerkennwörter und gespeicherte Commander-Token werden weiterhin nicht angezeigt. Ein fehlendes Kennwort bei aktiviertem Kennwortschutz schaltet den passwortlosen Modus nicht ein.
 
 ## Installation
 
@@ -127,6 +151,8 @@ gespeicherte Auswahl wird durch ein Update nicht ueberschrieben.
 
 In **Übersicht** ändert „Praxisname speichern“ den Namen für Texte mit dem Platzhalter `{praxisname}`. Eigene Aufnahmen behalten ihren gesprochenen Inhalt.
 
+Unter **Übersicht → Kienzledoku-Commander** die IP-Adresse eintragen, bei Bedarf den Bearer-Token eingeben und „Commander für die Spracherkennung verwenden“ wählen. „Commander-Einstellungen speichern“ übernimmt die Auswahl für die nächste Transkription. Ein leeres Tokenfeld behält den zur IP gespeicherten Token bei. Über „Gespeicherten Token … entfernen“ lässt er sich löschen.
+
 In **Anrufsbaum → Klassisches Hauptmenü** lassen sich die Ansagen ziehen oder mit den Pfeilen verschieben. Öffnungs-, Telefon- und Zugangszeiten bestimmen weiterhin, welche Ansagen ein Anrufer hört. Die zweite Sortierliste bestimmt die Reihenfolge der gesprochenen Tasten innerhalb der beiden Menütexte. Dafür wird TTS benötigt. Mit „Anrufsbaum speichern“ wird die Reihenfolge übernommen.
 
 Unter **Ansagen → Google-Stimme testen** erzeugt „Beispielansage erzeugen“ eine einzelne Hörprobe mit dem eingetragenen Tempo. „Tempo speichern“ übernimmt den Wert für die künftige Erzeugung. „Ansagen speichern“ aktualisiert anschließend die Telefonansagen mit dem ausgewählten Erzeugungsmodell.
@@ -135,4 +161,20 @@ Unter **Rufgruppen** zeigt jede Nebenstelle die zuletzt bestätigte Teilnahme f�
 
 Zum Umbenennen die Nebenstelle aufklappen, den **Gerätenamen** ändern und **Rufgruppen speichern** wählen. Speichern übernimmt den Namen auch in die Asterisk-Anruferkennung. Der Name erscheint im Anlagenstatus, aus dem die Praxis-App ihre Rufgruppenanzeige bezieht.
 
-Unter **Änderungen aus App und Middleware erlauben** gilt **Alle Arbeitsplätze (Standard)** für den authentifizierten Praxiszugang. **Nur ausgewählte Arbeitsplätze** akzeptiert die angegebenen Platz-IDs. Eine leere Auswahl sperrt alle. Der Dialog zeigt zusätzlich an, ob ein Schaltzugang eingerichtet ist und welche Beschränkungen er hat.
+**Änderungen aus App und Middleware erlauben** schaltet die Fernsteuerung für Rufgruppen ein. Die gesonderten Schaltrechte des Dienstzugangs und vorhandene Beschränkungen bleiben wirksam. Die letzte aktive Nebenstelle einer Gruppe kann nicht abgemeldet werden.
+
+## Speichern aus mehreren Fenstern
+
+Ab 3.2.2 sendet der Webadmin bei Bearbeitungen nur Felder, die sich seit dem
+Öffnen des Formulars geändert haben. Der Dienst verarbeitet die Aufträge
+nacheinander und ergänzt die Werte im jeweils aktuellen Stand. Bei Änderungen
+am selben Feld gilt der zuletzt erfolgreich verarbeitete Wert. Die Zeiträume
+eines Wochentags und die Reihenfolge eines Menüs gelten jeweils als ein Feld.
+Bei der Neuanlage wird das ganze Formular übertragen.
+
+Eine leere Eingabe für ein gespeichertes Passwort oder einen Token behält das
+Geheimnis bei. Zum Entfernen dient die ausdrückliche Auswahl im Formular.
+Der Schutz vor doppelten Nummern, fehlenden Zielen und leeren Rufgruppen
+bleibt aktiv. Die Freigabe zur Anzeige eines SIP-Passworts und die Stilllegung
+eines alten Zugangs erfordern weiterhin den passenden aktuellen Stand.
+Nach dem Update bereits geöffnete Seiten einmal neu laden.

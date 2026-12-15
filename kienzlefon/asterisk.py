@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 2.7
+# Version: 3.2.2
 # Changelog:
 # - 2.4.4: KI-Endpunkte dauerhaft auf G.722 mit lokaler Codec-Praeferenz festgelegt.
 # - 2.4.0: Lautlosen AI-Neuversuch ueber Taste 0 im klassischen Hauptmenue ergaenzt.
@@ -28,10 +28,14 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import AppConfig, SipLineConfig, did_variants
+from . import phone_plan
 from .hold_music import MUSIC_CLASS
 from .middleware_dialplan import render_middleware
 from .queue_dialplan import (
     RULE_NAME,
+    contact_routes,
+    prepare_contact,
+    strip_contact,
     decorate_entries,
     decorate_members,
     practice_timing,
@@ -180,6 +184,26 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
         )
         for entry in config.standalone_extensions
     )
+    registrations = ""
+    if config.directory:
+        red_endpoint = ""
+        cidr = config.directory.cidr
+        acl = ""
+        if cidr and cidr != "0.0.0.0/0":
+            acl = f"deny=0.0.0.0/0.0.0.0\npermit={cidr}\ncontact_deny=0.0.0.0/0.0.0.0\ncontact_permit={cidr}\n"
+        standalone = "\n".join(
+            _local_endpoint(ext, item.password,
+                            "kienzlefon-red-local" if ext == red else "kienzlefon-standalone-local",
+                            f"Telefon {ext}", config.asterisk.phone_transport) + acl
+            for ext, item in config.directory.phones.items() if item.kind == "sip"
+        )
+        registrations = "\n".join(phone_plan.registration(line, stable_domains)
+                                  for line in config.directory.lines.values() if line.id != "main")
+    else:
+        registrations = _registration("kienzlefon-direct-queue", "kienzlefon-direct-queue-in",
+                                      config.asterisk.direct_queue, stable_domains)
+        registrations += _registration("kienzlefon-direct-red", "kienzlefon-direct-red-in",
+                                       config.asterisk.direct_red, stable_domains)
     ai_endpoints = "\n".join(
         _ai_endpoint(extension, password, config.asterisk.phone_transport)
         for extension, password in zip(
@@ -189,7 +213,7 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
         )
     )
     return f"""; kienzlefon
-; Version: 2.7
+; Version: 3.2.2
 ; Changelog:
 ; - 2.4.4: Nur KI-Endpunkte nutzen G.722 und local_first fuer beide Anrufrichtungen.
 ; - 2.3: PJSIP-Endpunkte fuer den lokalen Handoff-Pfad freigegeben.
@@ -211,8 +235,7 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
 
 {ai_endpoints}
 
-{_registration("kienzlefon-direct-queue", "kienzlefon-direct-queue-in", config.asterisk.direct_queue, stable_domains)}
-{_registration("kienzlefon-direct-red", "kienzlefon-direct-red-in", config.asterisk.direct_red, stable_domains)}
+{registrations}
 """
 
 
@@ -356,7 +379,9 @@ def render_extensions(config: AppConfig, features: dict[str, str] | None = None,
             f"Queue({config.special_queue.name},{queue_options},,kienzlefon/specialist_agent)"
         )
     red_attempt = ""
-    if config.ivr.red_enabled:
+    if config.directory:
+        specialist_dial = specialist_dial.replace(f"PJSIP/{red}", phone_plan.endpoint(config, red))
+    if config.ivr.red_enabled and (not config.directory or red in config.directory.phones):
         red_attempt = f""" same => n,{specialist_dial}
  same => n,GotoIf($[\"${{DIALSTATUS}}\"=\"ANSWER\"]?done)
 """
@@ -391,6 +416,9 @@ def render_extensions(config: AppConfig, features: dict[str, str] | None = None,
         f"exten => {extension},1,Dial(PJSIP/{extension},120)\n same => n,Hangup()\n"
         for extension in all_local
     )
+    if config.directory:
+        internal_routes = []
+        local_routes = phone_plan.internal(config)
     admin_route = f"""exten => {config.announcement_ivr.extension},1,Answer()
  same => n,AGI(/opt/kienzlefon/venv/bin/kienzlefon-ansagen-ivr,--config,/etc/kienzlefon/kienzlefon.toml)
  same => n,Hangup()
@@ -659,6 +687,17 @@ exten => _+X.,1,Set(KZF_OUT_ENDPOINT={config.asterisk.main_outbound_endpoint})
 {render_middleware(config)}
 """
     rendered += render_member_context()
+    if config.directory:
+        rendered = rendered.replace("exten => 8803,1,Goto(kienzlefon-pharmacy-queue,s,1)",
+                                    "exten => 8803,1,Goto(kzf-priority,s,1)")
+        rendered = rendered.replace("same => n(dial),Dial(PJSIP/${EXTEN},${KF_QUEUE_RING_SECONDS})",
+            "same => n(dial),Goto(kienzlefon-member-dial,${EXTEN},1)")
+        rendered += "\n[kienzlefon-member-dial]\n"
+        for ext in config.directory.phones:
+            rendered += (f"exten => {ext},1,Dial({phone_plan.endpoint(config, ext)},"
+                         "${KF_QUEUE_RING_SECONDS})\n same => n,Hangup()\n")
+        rendered += phone_plan.render(config, features or DEFAULT_TRANSFER_FEATURES)
+
     if config.control_api.enabled:
         rendered = rendered.replace(
             'Dial(PJSIP/${KZF_SIP_TARGET}@${KZF_OUT_ENDPOINT},120)',
@@ -697,8 +736,9 @@ exten => s,1,Set(KF_CONTROL_WAIT=0)
         )
         rendered = patch_queue_statements(rendered, config.statistics_pbx_id) + "\n" + render_hooks()
     rendered = decorate_entries(rendered, config, timing)
+    rendered += contact_routes(config.ivr)
     rendered += render_transfer(config, features or DEFAULT_TRANSFER_FEATURES)
-    return decorate_calls(rendered, enabled=config.middleware.enabled)
+    return decorate_calls(rendered, enabled=config.middleware.enabled or bool(config.directory))
 
 
 def render_queues(config: AppConfig) -> str:
@@ -709,8 +749,12 @@ def render_queues(config: AppConfig) -> str:
     if config.ivr.red_enabled:
         members.append(config.ivr.red_extension)
     members.extend(config.special_queue.additional_extensions)
+    from .telephony_ami import state_interface
+    if config.directory:
+        from .telephony_policy import policy_for
+        members = sorted(policy_for(config).defaults()["specialist"])
     rendered_members = "\n".join(
-        f"member => {member_interface(extension)},0,Telefon {extension},PJSIP/{extension}"
+        f"member => {member_interface(extension)},0,Telefon {extension},{state_interface(config, extension)}"
         for extension in dict.fromkeys(members)
     ) if not config.control_api.enabled else "; Mitgliedschaft verwaltet durch Kienzlefon Control API"
     music_property = (
@@ -741,9 +785,9 @@ retry=1
 
 def install_asterisk_config(config: AppConfig, etc: Path = Path("/etc/asterisk")) -> None:
     """Plan and validate every generated/updated file before publishing or reload."""
-    features = resolve_transfer_features(etc) if config.middleware.enabled else None
+    features = resolve_transfer_features(etc) if config.middleware.enabled or config.directory else None
     names = (
-        "pjsip.conf", "extensions.conf", "queues.conf", "features.conf", "musiconhold.conf",
+        "pjsip.conf", "pjsip-kfx-telefonie.conf", "extensions.conf", "queues.conf", "features.conf", "musiconhold.conf",
         "extensions-kfx-telefonie.conf", "queues-kfx.conf", "pjsip-kienzlefon.conf",
         "extensions-kienzlefon.conf", "queues-kienzlefon.conf", "features-kienzlefon.conf",
         "musiconhold-kienzlefon.conf", "queuerules.conf", "queuerules-kienzlefon.conf",
@@ -756,15 +800,17 @@ def install_asterisk_config(config: AppConfig, etc: Path = Path("/etc/asterisk")
                 shutil.copy2(source, staging / filename)
         phone = staging / "extensions-kfx-telefonie.conf"
         if phone.is_file():
-            phone.write_text(unwrap(decorate_calls(phone.read_text(), enabled=False)), encoding="utf-8")
+            phone.write_text(strip_contact(unwrap(decorate_calls(phone.read_text(), enabled=False))), encoding="utf-8")
         _install_asterisk_config(config, staging, features, etc / "features-kienzlefon.conf", stable_registration_domains(etc))
         phone.write_text(patch_queue_statements(
             patch_external_ingress(phone.read_text(), config.statistics_pbx_id),
             config.statistics_pbx_id,
         ), encoding="utf-8")
-        phone.write_text(decorate_calls(decorate_entries(phone.read_text(), config,
+        queue_config = staging / "queues-kfx.conf"
+        prepared = prepare_contact(phone.read_text(), config, queue_config.read_text() if queue_config.exists() else "")
+        phone.write_text(decorate_calls(decorate_entries(prepared, config,
                                         practice_timing(staging / "queues-kfx.conf", config.ivr.queue_name)),
-                                        enabled=config.middleware.enabled, foreign=True), encoding="utf-8")
+                                        enabled=config.middleware.enabled or bool(config.directory), foreign=True), encoding="utf-8")
         planned = {filename: (staging / filename).read_text(encoding="utf-8")
                    for filename in names if (staging / filename).is_file()}
         _validate_transfer_plan(config, planned)
@@ -774,8 +820,12 @@ def install_asterisk_config(config: AppConfig, etc: Path = Path("/etc/asterisk")
 
 
 def _validate_transfer_plan(config: AppConfig, planned: dict[str, str]) -> None:
-    if not config.middleware.enabled:
+    if not config.middleware.enabled and not config.directory:
         return
+    if config.directory:
+        for text in planned.values():
+            if re.search(r"^\s*(?:include\s*=>|context\s*=)\s*kzf-(?:phone|out|transfer|call|station|dial)(?:\s|,|;|$)", text, re.M):
+                raise AsteriskConfigError("Interner Telefoniekontext darf nicht direkt erreichbar sein")
     extensions = planned["extensions-kienzlefon.conf"]
     dialplans = "\n".join(text for name, text in planned.items() if name.startswith("extensions"))
     for name in ("kienzlefon-transfer", "kienzlefon-transfer-prepare",
@@ -841,6 +891,8 @@ def _install_asterisk_config(config: AppConfig, etc: Path,
     _patch_direct_did_routes(config, etc / "extensions-kfx-telefonie.conf", "kfx-phone-in")
     _patch_direct_did_routes(config, etc / "extensions.conf", "kfx-provider-in")
     _patch_queue_outbound(config, etc / "extensions-kfx-telefonie.conf")
+    if config.directory:
+        phone_plan.patch_base(config, etc)
 
 
 def _atomic_install(path: Path, content: str) -> None:
@@ -850,6 +902,9 @@ def _atomic_install(path: Path, content: str) -> None:
     _backup(path)
     temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
     temporary.write_text(content, encoding="utf-8")
+    if os.geteuid() == 0:
+        origin = path.stat() if path.exists() else (path.parent / "pjsip.conf").stat() if (path.parent / "pjsip.conf").exists() else path.parent.stat()
+        os.chown(temporary, origin.st_uid, origin.st_gid)
     os.chmod(temporary, 0o640)
     os.replace(temporary, path)
 
@@ -867,6 +922,7 @@ def _patch_kienzlefax_ivr_route(path: Path, middleware: bool = False) -> None:
     if not path.is_file():
         raise AsteriskConfigError(f"Kienzlefax-Telefoniedialplan fehlt: {path}")
     originals = (
+        "same => n(accepted),Goto(kzf-main,s,1)",
         "same => n(accepted),Goto(kfx-phone-queue,s,1)",
         "same => n(accepted),Goto(kienzlefon-in,s,1)",
         "same => n(accepted),Goto(kienzlefon-entry,s,1)",
@@ -1039,6 +1095,8 @@ def _patch_internal_routes(config: AppConfig, path: Path) -> None:
         f"exten => {extension},1,Goto(kienzlefon-internal-targets,{extension},1)\n"
         for extension in internal_targets
     )
+    if config.directory:
+        routes = phone_plan.internal(config) + routes[routes.find("exten => 8800,"):]
     route = (
         f"{marker}\n{routes}"
         f"exten => {config.announcement_ivr.extension},1,Goto(kienzlefon-red-local,{config.announcement_ivr.extension},1)\n"
@@ -1078,16 +1136,22 @@ def _patch_direct_did_routes(config: AppConfig, path: Path, context: str) -> Non
     for number in re.findall(r"^\s*exten\s*=>\s*(\+?\d+)\s*,\s*1\s*,", section, re.M):
         occupied.update(did_variants(number, config.dial_rules.area_code))
     routes: list[str] = []
-    for line, target in (
-        (config.asterisk.direct_queue, "kienzlefon-direct-queue-in"),
-        (config.asterisk.direct_red, "kienzlefon-direct-red-in"),
-    ):
-        if line.enabled:
+    if config.directory:
+        direct = [(line, "kzf-in-" + line.id) for line in config.directory.lines.values()
+                  if line.id != "main"]
+    else:
+        direct = [(config.asterisk.direct_queue, "kienzlefon-direct-queue-in"),
+                  (config.asterisk.direct_red, "kienzlefon-direct-red-in")]
+    for line, target in direct:
+        if config.directory or line.enabled:
             variants = did_variants(line.did, config.dial_rules.area_code)
             if variants & occupied:
                 raise AsteriskConfigError(f"Rufnummer {line.did} in [{context}] bereits belegt")
             occupied.update(variants)
-            for incoming in (line.did, f"+{line.did}"):
+            incoming_numbers = (line.did, f"+{line.did}")
+            if config.directory:
+                incoming_numbers = sorted(variants | {"+" + v for v in variants})
+            for incoming in incoming_numbers:
                 route = f"exten => {incoming},1,Goto({target},{line.did},1)"
                 routes.append(route)
     if not routes:
@@ -1110,7 +1174,7 @@ def _patch_queue_outbound(config: AppConfig, path: Path) -> None:
         r"same => n,Dial\(PJSIP/\$\{EXTEN\}@[A-Za-z0-9_-]+,120\)",
         re.S,
     )
-    if config.asterisk.direct_queue.use_for_outbound:
+    if not config.directory and config.asterisk.direct_queue.use_for_outbound:
         endpoint = "kienzlefon-direct-queue-endpoint"
         caller_id = config.asterisk.direct_queue.did
     else:

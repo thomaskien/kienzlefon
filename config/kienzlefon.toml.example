@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 2.7
+# Version: 3.2.2
 # Changelog:
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
 # - 2.4.3: Separate Kokoro-Python-Laufzeit bei fehlendem Python 3.11/3.12 installieren.
@@ -45,6 +45,12 @@ telefonzeiten_sperren = true
 position = "statt_begruessung"
 
 [ivr]
+praxiskontakt = "queue"
+rueckruf_limit_aktiv = false
+rueckruf_limit = 3
+rueckruf_wartezeit_aktiv = false
+rueckruf_wartezeit_sekunden = 120
+rueckruf_ohne_nachricht = false
 ansagenreihenfolge = ["menu_intro", "menu_open", "menu_closed", "opening_hours_choice", "pharmacy_access", "specialist_access", "phone_hours"]
 auswahlreihenfolge = ["praxis", "rezept", "ueberweisung", "termin", "weitere"]
 menue_durchlaeufe = 2
@@ -87,7 +93,10 @@ verwaist_sekunden = 7200
 
 [whisper]
 # Optionaler ASR-Dienst im Praxisnetz auf Port 8185. CPU-Whisper bleibt bereit.
+# Optionalen Bearer-Token nach der IP-Abfrage im Kienzlefon-Installer eingeben.
 commander_ip = ""
+# Ohne IP arbeitet Whisper lokal. Ältere Anlagen mit IP bleiben aktiv.
+commander_aktiv = true
 commander_timeout_sekunden = 15
 modell_standard = "large-v3-turbo"
 modell_namen = "large-v3"
@@ -290,9 +299,12 @@ specialty = "Für welche Fachrichtung benötigen Sie die Überweisung?"
 referral_reason = "Bitte nennen Sie den Grund für die Überweisung."
 appointment = "Bitte schildern Sie Ihren Terminwunsch."
 callback_reason = "Bitte schildern Sie den Grund für Ihren Rückrufwunsch."
+callback_direct = "Bitte sagen Sie uns kurz, worum es geht. Wir rufen Sie zurück. Anschließend können Sie einfach auflegen."
+callback_full = "Momentan warten bereits mehrere Anrufer auf ein persönliches Gespräch. Bitte sagen Sie uns kurz, worum es geht. Wir rufen Sie zurück. Anschließend können Sie einfach auflegen."
+callback_timeout = "Leider konnten wir Ihren Anruf bisher nicht persönlich entgegennehmen. Bitte sagen Sie uns kurz, worum es geht. Wir rufen Sie zurück. Anschließend können Sie einfach auflegen."
 other = "Bitte schildern Sie Ihr Anliegen."
 no_selection_open = "Sie haben keine Auswahl getroffen. Wir verbinden Sie jetzt mit der Praxis."
-no_selection_closed = "Bitte sagen Sie Vorname, Nachname und Geburtstag und sagen Sie uns, worum es geht. Wir können Sie auch zurückrufen. Bitte nennen Sie uns gegebenenfalls eine Rückrufnummer. Danach einfach auflegen."
+no_selection_closed = "Ich werde jetzt eine Nachricht für die Praxis aufnehmen. Bitte sagen Sie Vorname, Nachname und Geburtstag und sagen Sie uns, worum es geht. Wir können Sie auch zurückrufen. Bitte nennen Sie uns gegebenenfalls eine Rückrufnummer. Danach einfach auflegen."
 invalid = "Diese Eingabe ist nicht verfügbar. Bitte versuchen Sie es erneut."
 completed = "Vielen Dank und bis bald!"
 whisper_failure = "Aufgrund einer Störung werden Sie direkt an die Praxis weitergeleitet."
@@ -395,8 +407,6 @@ pbx_id = ""
 # Eigene Anzeigenamen, z. B. 201 = "Empfang"
 
 [routing_policy]
-workplace_mode = "all"
-workplace_ids = []
 remote_enabled = false
 # Anlagen-Admin speichert die Mitgliedschaften je Nebenstelle und Gruppe.
 

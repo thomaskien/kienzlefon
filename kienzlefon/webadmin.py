@@ -26,7 +26,10 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .agi import AgiChannel, AgiHangup
+from .commander_token import replace_token_file, save_token, token_path
 from .config import (
+    CONTACT_FIELDS,
+    validate_contact,
     CONFIGURABLE_PROMPT_MODES,
     DEFAULT_PROMPT_MODES,
     OPTIONAL_PROMPT_TEXTS,
@@ -88,7 +91,6 @@ STATUS_LABELS = {
     "vorlage_wird_gespeichert": "Sonderansage wird gespeichert",
     "vorlage_gespeichert": "Sonderansage gespeichert",
     "vorlage_geloescht": "Sonderansage gelöscht",
-    "vorgang_laeuft": "Ein anderer Vorgang läuft bereits",
     "auftrag_abgelehnt": "Auftrag abgelehnt",
 }
 
@@ -123,6 +125,9 @@ PROMPT_LABELS = {
     "callback_reason": "Grund des Rückrufwunsches",
     "other": "Sonstiges Anliegen",
     "no_selection_open": "Keine Tastenauswahl bei offenen Telefonzeiten",
+    "callback_direct": "Rückruf direkt",
+    "callback_full": "Rückruf bei voller Warteschlange",
+    "callback_timeout": "Rückruf nach Ablauf der Wartezeit",
     "no_selection_closed": "Keine Tastenauswahl bei geschlossenen Telefonzeiten",
     "invalid": "Ungültige Auswahl",
     "completed": "Abschluss",
@@ -185,6 +190,9 @@ PROMPT_GROUPS = {
             "referral_reason",
             "appointment",
             "callback_reason",
+            "callback_direct",
+            "callback_full",
+            "callback_timeout",
             "other",
             "personal_data_fallback",
         }
@@ -281,6 +289,23 @@ def _read_job(path: Path) -> dict[str, Any]:
 
 def _config_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _commander_state(config: AppConfig) -> dict[str, Any]:
+    ip = config.whisper.commander_ip
+    revision = ""
+    if ip:
+        try:
+            info = token_path(config.source, ip).stat()
+            revision = f"{info.st_ino}-{info.st_mtime_ns}"
+        except FileNotFoundError:
+            pass
+    return {
+        "ip": ip,
+        "enabled": bool(config.whisper.active_commander_ip),
+        "token_set": bool(revision),
+        "revision": revision,
+    }
 
 
 def _prompt_label(name: str) -> str:
@@ -501,18 +526,13 @@ def _routing_participation(config: AppConfig) -> dict | None:
 
 
 def _routing_policy_view(config: AppConfig) -> dict | None:
-    from .control_api import credentials
     from .telephony_policy import managed_phones, policy_for
 
     if not config.control_api.enabled:
         return None
-    try:
-        identities = credentials(config.control_api.credentials_file)
-    except (OSError, ValueError):
-        identities = {}
-    access = {key: None if clients is None else sorted(clients) for key, (_, clients) in identities.items()
-              if key != "admin-lokal" and clients != set()}
-    return {**policy_for(config).export(), "labels": managed_phones(config), "writing_access": access}
+    policy = policy_for(config)
+    return {"remote_enabled": policy.remote_enabled, "members": policy.export()["members"],
+            "labels": managed_phones(config)}
 
 
 def export_state(
@@ -673,10 +693,12 @@ def export_state(
         "version": 1,
         "generated_at": datetime.now(config.practice.timezone).isoformat(timespec="seconds"),
         "config_hash": _config_hash(config_path),
+        "commander": _commander_state(config),
         "practice": config.practice.name,
         "menu_order": list(config.menu_order),
         "menu_choices": list(config.menu_choices),
         "ivr_keys": dict(config.ivr_keys),
+        "contact": {key: getattr(config.ivr, key) for key in CONTACT_FIELDS},
         "routing_participation": _routing_participation(config),
         "routing_policy": _routing_policy_view(config),
         "product": {
@@ -759,11 +781,22 @@ def export_state(
         ),
         "extensions": record_extensions,
     }
+    from .control_api import STATE_DIR
+    from .control_listener import overview as link_overview
+    from .telephony_control import ControlError
+    try:
+        state["control_link"] = link_overview(config, STATE_DIR) if auth_ready else None
+    except (OSError, ValueError, KeyError, TypeError, ControlError):
+        state["control_link"] = {"error": "Control-Zugänge konnten nicht geprüft werden."}
+    from .directory_admin import export as export_directory
+    export_directory(config, state_path.parent / "telefonie.json", auth_ready)
     write_json_atomic(state_path, state, mode=0o644)
     return state
 
 
 def _toml_literal(value: Any) -> str:
+    if type(value) is int:
+        return str(value)
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
@@ -789,11 +822,10 @@ def _set_toml_value(text: str, section: str, key: str, value: Any) -> str:
 
 
 def _validate_schedule(section: str, value: Any) -> dict[str, list[str]]:
-    if not isinstance(value, Mapping) or set(value) != set(WEEKDAYS):
-        raise WebAdminError(f"Unvollständiger Zeitabschnitt: {section}")
+    if not isinstance(value, Mapping) or set(value) - set(WEEKDAYS):
+        raise WebAdminError(f"Ungültiger Zeitabschnitt: {section}")
     result: dict[str, list[str]] = {}
-    for day in WEEKDAYS:
-        ranges = value[day]
+    for day, ranges in value.items():
         if not isinstance(ranges, list) or len(ranges) > 8:
             raise WebAdminError(f"Ungültige Zeitliste: [{section}].{day}")
         normalized = []
@@ -810,6 +842,7 @@ def _validate_save_request(job: Mapping[str, Any], config: AppConfig) -> dict[st
     from .ivr_keys import MENU_CHOICES, MENU_PROMPTS, validated_order, validate_keys
 
     allowed_top = {
+        "contact",
         "action", "practice_name", "menu_order", "menu_choices",
         "id",
         "config_hash",
@@ -825,9 +858,6 @@ def _validate_save_request(job: Mapping[str, Any], config: AppConfig) -> dict[st
     }
     if set(job) - allowed_top:
         raise WebAdminError("Auftrag enthält nicht freigegebene Felder")
-    config_hash = str(job.get("config_hash", ""))
-    if not re.fullmatch(r"[a-f0-9]{64}", config_hash):
-        raise WebAdminError("Konfigurationsstand fehlt oder ist ungültig")
 
     practice_name = job.get("practice_name", config.practice.name)
     if "practice_name" in job and (not isinstance(practice_name, str) or not practice_name.strip() or len(practice_name) > 160
@@ -1026,8 +1056,19 @@ def _validate_save_request(job: Mapping[str, Any], config: AppConfig) -> dict[st
         if proposed != config.ivr_keys:
             ivr_keys = proposed
 
+    contact = {}
+    if "contact" in job:
+        from .directory import load_env
+        try:
+            if not isinstance(job["contact"], dict):
+                raise ValueError("Ungültige Einstellungen für den Praxiskontakt")
+            current = {key: getattr(config.ivr, key) for key in CONTACT_FIELDS}
+            proposed = validate_contact({**current, **job["contact"]}, int(load_env().get("KFX_QUEUE_MAX_WAITING", "0")))
+            contact = {k: v for k, v in proposed.items() if v != getattr(config.ivr, k)}
+        except ValueError as exc:
+            raise WebAdminError(str(exc)) from exc
     return {
-        "config_hash": config_hash,
+        "contact": contact,
         "practice_name": practice_name.strip() if "practice_name" in job and practice_name.strip() != config.practice.name else "",
         **orders,
         "schedules": schedules,
@@ -1044,6 +1085,8 @@ def _validate_save_request(job: Mapping[str, Any], config: AppConfig) -> dict[st
 
 def _render_updated_config(text: str, values: Mapping[str, Any]) -> str:
     updated = text
+    for key, value in values.get("contact", {}).items():
+        updated = _set_toml_value(updated, "ivr", CONTACT_FIELDS[key], value)
     if values.get("practice_name"):
         updated = _set_toml_value(updated, "praxis", "name", values["practice_name"])
     for key, field in (("menu_order", "ansagenreihenfolge"), ("menu_choices", "auswahlreihenfolge")):
@@ -1112,7 +1155,7 @@ def _command_error(result: subprocess.CompletedProcess[bytes]) -> str:
 
 
 def _validate_preset_request(
-    job: Mapping[str, Any], *, recording: bool
+    job: Mapping[str, Any], *, recording: bool, config: AppConfig
 ) -> dict[str, Any]:
     allowed = {
         "action",
@@ -1132,6 +1175,11 @@ def _validate_preset_request(
         allowed.add("extension")
     if set(job) - allowed:
         raise WebAdminError("Vorlagenauftrag enthält nicht freigegebene Felder")
+    if job.get("preset_id"):
+        preset = next((p for p in _read_override_presets(config) if p["id"] == job["preset_id"]), None)
+        if preset is None:
+            raise WebAdminError("Gespeicherte Sonderansage wurde nicht gefunden")
+        job = {**{k: preset[k] for k in allowed if k in preset and k != "id"}, **job}
     name_value = job.get("name")
     announcement_value = job.get("announcement")
     block_value = job.get("block_phone_hours")
@@ -1307,6 +1355,38 @@ class WebAdminWorker:
             action = job.get("action")
             if action == "save":
                 self._apply_save(job_id, job)
+            elif action in {"save_phone", "save_line", "delete_phone", "delete_line"}:
+                from .directory_admin import apply
+                self._status(job_id, "konfiguration_wird_geprueft")
+                try:
+                    apply(self, job)
+                except (KeyError, TypeError, AttributeError) as error:
+                    raise WebAdminError("Ungültige Eingabefelder für Telefonie") from error
+                except ValueError as error:
+                    raise WebAdminError(str(error)) from error
+                except Exception as error:
+                    raise WebAdminError("Telefoniekonfiguration konnte nicht übernommen werden. Anlagenstatus prüfen.") from error
+                self.export()
+                self._status(job_id, "einstellungen_aktuell")
+            elif action == "control_link":
+                from .control_api import STATE_DIR
+                from .control_listener import admin
+                from .telephony_control import ControlError
+                if not _web_settings(self.web_config_path)["passwordless"] and (
+                        not self.auth_hash_path.is_file() or not self.auth_hash_path.stat().st_size):
+                    raise WebAdminError("Der konfigurierte Kennwortschutz ist noch nicht eingerichtet.")
+                self._status(job_id, "konfiguration_wird_geprueft")
+                try:
+                    admin(load_config(self.config_path), STATE_DIR, job, Path("/etc/asterisk"))
+                except (ValueError, ControlError) as error:
+                    raise WebAdminError(str(error)) from error
+                except Exception as error:
+                    raise WebAdminError("Control-Zugang konnte nicht geändert werden. Bindung und Dienst prüfen.") from error
+                finally:
+                    self.export()
+                self._status(job_id, "einstellungen_aktuell")
+            elif action == "save_commander":
+                self._save_commander(job_id, job)
             elif action in {"preview_google_rate", "save_google_rate"}:
                 self._google_rate(job_id, job)
             elif action == "set_local_member":
@@ -1342,13 +1422,61 @@ class WebAdminWorker:
         finally:
             path.unlink(missing_ok=True)
 
+    def _save_commander(self, job_id: str, job: Mapping[str, Any]) -> None:
+        if set(job) - {"action", "id", "config_hash", "revision", "enabled", "ip", "token", "token_ip", "remove_token"}:
+            raise WebAdminError("Ungültiger Commander-Auftrag")
+        current = load_config(self.config_path)
+        state = _commander_state(current)
+        enabled, ip = job.get("enabled", state["enabled"]), job.get("ip", state["ip"])
+        token, remove = job.get("token", ""), job.get("remove_token", False)
+        if (type(enabled) is not bool or type(remove) is not bool
+                or not isinstance(ip, str) or not isinstance(token, str)):
+            raise WebAdminError("Ungültige Commander-Einstellungen")
+        ip = ip.strip()
+        if (token or remove) and job.get("token_ip", job.get("ip")) != ip:
+            raise WebAdminError("Der Token gehört zu einer anderen Commander-IP.")
+        if not ip and (enabled or token or remove):
+            raise WebAdminError("Bitte eine IP-Adresse für den Commander eingeben.")
+        if token and remove:
+            raise WebAdminError("Bitte den Token entweder ersetzen oder entfernen.")
+
+        text = self.config_path.read_text(encoding="utf-8")
+        if "ip" in job:
+            text = _set_toml_value(text, "whisper", "commander_ip", ip)
+        # Before the first IP is set the UI shows "off", even on old installations
+        # whose implicit commander_aktiv default is true.
+        if "enabled" in job or (ip and not state["ip"]):
+            text = _set_toml_value(text, "whisper", "commander_aktiv", enabled)
+        temporary = self._temporary_config(text)
+        try:
+            updated = load_config(temporary)
+            if remove and updated.whisper.commander_ip != current.whisper.commander_ip:
+                raise WebAdminError("Zum Entfernen des Tokens die gespeicherte IP-Adresse beibehalten.")
+            secret = token_path(self.config_path, ip) if token or remove else None
+            if secret is not None:
+                try:
+                    previous = secret.read_bytes()
+                except FileNotFoundError:
+                    previous = None
+                if remove:
+                    secret.unlink(missing_ok=True)
+                else:
+                    save_token(secret, token)
+            try:
+                self._replace_config(temporary)
+            except OSError:
+                if secret is not None and temporary.exists():
+                    replace_token_file(secret, previous)
+                raise
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.export()
+        self._status(job_id, "einstellungen_aktuell")
+
     def _google_rate(self, job_id: str, job: Mapping[str, Any]) -> None:
-        if set(job) != {"id", "action", "config_hash", "rate", "previous_rate", "voice"}:
+        if "rate" not in job or set(job) - {"id", "action", "config_hash", "rate", "previous_rate", "voice"}:
             raise WebAdminError("Ungültiger Auftrag für das Sprechtempo")
         config = load_config(self.config_path)
-        if (job["config_hash"] != _config_hash(self.config_path)
-                or (job["previous_rate"], job["voice"]) != _google_settings(config)):
-            raise WebAdminError("Die Google-Einstellungen wurden geändert. Bitte neu laden.")
         if not _google_generator_available(config):
             raise WebAdminError("Google-TTS ist noch nicht eingerichtet")
         rate = job["rate"]
@@ -1391,16 +1519,16 @@ class WebAdminWorker:
         from .telephony_ami import AsteriskPlant
         from .telephony_control import Controller, Journal
 
-        if set(job) != {"id", "action", "config_hash", "revision", "route", "extension", "member"}:
+        if set(job) - {"config_hash", "revision"} != {"id", "action", "route", "extension", "member"}:
             raise WebAdminError("Unvollständige Rufgruppenänderung")
         config = load_config(self.config_path)
-        if not config.control_api.enabled or job["config_hash"] != _config_hash(self.config_path):
-            raise WebAdminError("Die Rufgruppen-Konfiguration hat sich geändert. Bitte neu laden.")
+        if not config.control_api.enabled:
+            raise WebAdminError("Anlagensteuerung ist nicht eingerichtet")
         plant = AsteriskPlant(read_ami(config.source.parent / "control-ami.json"))
         try:
             plant.connect()
             Controller(Journal(STATE_DIR), plant).set_local_member(
-                config, job["revision"], job["route"], job["extension"], job["member"],
+                config, None, job["route"], job["extension"], job["member"],
             )
         finally:
             if plant.connection:
@@ -1412,19 +1540,28 @@ class WebAdminWorker:
         from .control_setup import write_policy
         from .telephony_policy import RoutingPolicy, policy_for
 
-        if set(job) - {"names"} != {"id", "action", "config_hash", "policy"} or job["config_hash"] != _config_hash(self.config_path):
-            raise WebAdminError("Konfigurationsstand hat sich geändert. Bitte neu laden.")
+        if set(job) - {"id", "action", "config_hash", "policy", "names"} or not ("policy" in job or "names" in job):
+            raise WebAdminError("Ungültiger Rufgruppenauftrag")
         config = load_config(self.config_path)
         if not config.control_api.enabled:
             raise WebAdminError("Anlagensteuerung ist nicht eingerichtet")
-        data = job["policy"]
-        if not isinstance(data, dict):
+        data = job.get("policy", {})
+        if (not isinstance(data, dict) or set(data) - {"remote_enabled", "members"}
+                or not isinstance(data.get("members", {}), dict)):
             raise WebAdminError("Ungültige Rufgruppenrichtlinie")
-        # An already open admin tab from an older version sends neither field.
-        policy = RoutingPolicy.parse({"workplace_mode": config.routing_policy.workplace_mode,
-                                     "workplace_ids": list(config.routing_policy.workplace_ids), **data})
-        if policy.members.keys() != policy_for(config).members.keys():
-            raise WebAdminError("Rufgruppen müssen für alle verwalteten Telefone angegeben werden")
+        # Merge individual checkboxes into the current policy, including any local ACL.
+        current = policy_for(config).export()
+        if "remote_enabled" in data:
+            current["remote_enabled"] = data["remote_enabled"]
+        for extension, groups in data.get("members", {}).items():
+            if extension not in current["members"] or not isinstance(groups, dict):
+                raise WebAdminError("Unbekannte Nebenstelle in der Rufgruppe")
+            for route, fields in groups.items():
+                member = current["members"][extension].get(route)
+                if member is None or not isinstance(fields, dict):
+                    raise WebAdminError("Ungültige Rufgruppenänderung")
+                member.update(fields)
+        policy = RoutingPolicy.parse(current)
         names = None
         if "names" in job:
             from .middleware import phone_names
@@ -1432,7 +1569,7 @@ class WebAdminWorker:
             if updates.keys() - policy.members.keys():
                 raise WebAdminError("Gerätename gehört zu keiner verwalteten Nebenstelle")
             names = {**config.phone_names, **updates}
-        write_policy(config, policy, names=names, expected_hash=job["config_hash"])
+        write_policy(config, policy, names=names)
         self.export()
         self._status(job_id, "einstellungen_aktuell", detail="Rufgruppen-Grundeinstellungen gespeichert.")
 
@@ -1569,8 +1706,6 @@ class WebAdminWorker:
         allowed = {"action", "id", "config_hash", "prompt"}
         if set(job) - allowed:
             raise WebAdminError("Auftrag enthält nicht freigegebene Felder")
-        if str(job.get("config_hash", "")) != _config_hash(self.config_path):
-            raise WebAdminError("Die Konfiguration wurde zwischenzeitlich geändert")
         name = str(job.get("prompt", ""))
         config = load_config(self.config_path)
         if not PROMPT_NAME.fullmatch(name) or name not in rendered_prompts(config):
@@ -1648,13 +1783,9 @@ class WebAdminWorker:
     def _apply_save(self, job_id: str, job: Mapping[str, Any]) -> None:
         config = load_config(self.config_path)
         values = _validate_save_request(job, config)
-        if values["config_hash"] != _config_hash(self.config_path):
-            raise WebAdminError(
-                "Die Konfiguration wurde zwischenzeitlich geändert. Bitte Seite neu laden."
-        )
         self._status(job_id, "konfiguration_wird_geprueft")
         text = self.config_path.read_text(encoding="utf-8")
-        keys_changed = bool(values["ivr_keys"])
+        keys_changed = bool(values["ivr_keys"] or values["contact"])
         rollback_audio = keys_changed or bool(values.get("menu_choices") or values["practice_name"])
         original_config_stat = self.config_path.stat() if rollback_audio else None
         temporary: Path | None = None
@@ -1685,9 +1816,11 @@ class WebAdminWorker:
                 _write_bytes_atomic(
                     active_manual, source.read_bytes(), previous_manual_stat
                 )
-            temporary = self._temporary_config(_render_updated_config(text, values))
-            self._validate_temporary(temporary)
-            self._replace_config(temporary)
+            updated = _render_updated_config(text, values)
+            if updated != text:
+                temporary = self._temporary_config(updated)
+                self._validate_temporary(temporary)
+                self._replace_config(temporary)
         except Exception:
             if active_manual is not None:
                 if previous_manual is None:
@@ -1713,16 +1846,14 @@ class WebAdminWorker:
                 "tts",
                 "hold_music",
                 "ivr_keys",
+                "contact",
             )
         )
         assistant_only = assistant_changed and not (has_other_changes or values.get("menu_choices") or values["practice_name"] or values.get("menu_order"))
         prompts_ready = False
         try:
             if not assistant_only:
-                self._generate_prompts(
-                    job_id,
-                    final_status=not (assistant_changed or keys_changed or values["hold_music"]),
-                )
+                self._generate_prompts(job_id, final_status=False)
                 prompts_ready = True
             if values["hold_music"]:
                 self._update_asterisk()
@@ -1738,10 +1869,7 @@ class WebAdminWorker:
         finally:
             self.export()
         # Publish completion only after the refreshed status is readable by PHP.
-        if assistant_only:
-            self._status(job_id, "einstellungen_aktuell")
-        elif assistant_changed or keys_changed or values["hold_music"]:
-            self._status(job_id, "ansagen_aktuell")
+        self._status(job_id, "einstellungen_aktuell" if assistant_only else "ansagen_aktuell")
 
     def _update_dialplan(self) -> None:
         result = _run_command(
@@ -1769,8 +1897,6 @@ class WebAdminWorker:
         allowed = {"action", "id", "config_hash", "prompt"}
         if set(job) - allowed:
             raise WebAdminError("Auftrag enthält nicht freigegebene Felder")
-        if str(job.get("config_hash", "")) != _config_hash(self.config_path):
-            raise WebAdminError("Die Konfiguration wurde zwischenzeitlich geändert")
         name = str(job.get("prompt", ""))
         config = load_config(self.config_path)
         if not PROMPT_NAME.fullmatch(name) or name not in rendered_prompts(config):
@@ -2068,7 +2194,7 @@ class WebAdminWorker:
 
     def _save_override_preset(self, job_id: str, job: Mapping[str, Any]) -> None:
         config = load_config(self.config_path)
-        values = _validate_preset_request(job, recording=False)
+        values = _validate_preset_request(job, recording=False, config=config)
         preset_id, pending_activation = self._save_override_preset_data(
             job_id, values, config
         )
@@ -2084,7 +2210,7 @@ class WebAdminWorker:
 
     def _record_override_preset(self, job_id: str, job: Mapping[str, Any]) -> None:
         config = load_config(self.config_path)
-        values = _validate_preset_request(job, recording=True)
+        values = _validate_preset_request(job, recording=True, config=config)
         allowed_extensions = set(config.local_extensions) - {
             config.announcement_ivr.extension
         }
@@ -2298,7 +2424,9 @@ def worker_main() -> None:
         asterisk_config_command=arguments.asterisk_config_command,
         php_binary=arguments.php_binary,
     )
-    raise SystemExit(0 if worker.run_once() else 0)
+    # Drain a burst in one service invocation. run_once serializes each job.
+    while worker.run_once() and any(worker.inbox.glob("job-*.json")):
+        pass
 
 
 def export_main() -> None:

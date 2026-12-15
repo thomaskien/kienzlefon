@@ -216,7 +216,7 @@ def test_assistant_reload_failure_is_reported_and_state_stays_current(
         job_id,
         {
             "action": "save",
-            "config_hash": _config_hash(configured.source),
+            "config_hash": "0" * 64,  # another form has already saved
             "assistant": {"enabled": False},
         },
     )
@@ -230,7 +230,7 @@ def test_assistant_reload_failure_is_reported_and_state_stays_current(
     }
 
 
-def test_assistant_save_rejects_invalid_payloads_and_stale_hash(
+def test_assistant_save_rejects_invalid_payloads(
     app_config, tmp_path: Path
 ) -> None:
     worker = _worker(app_config, tmp_path)
@@ -242,7 +242,6 @@ def test_assistant_save_rejects_invalid_payloads_and_stale_hash(
         {"assistant": {"enabled": "false"}, "config_hash": valid_hash},
         {"assistant": {"enabled": False, "extra": True}, "config_hash": valid_hash},
         {"assistant": {"enabled": True}, "config_hash": valid_hash},
-        {"assistant": {"enabled": False}, "config_hash": "0" * 64},
     )
 
     for index, payload in enumerate(payloads, start=5):

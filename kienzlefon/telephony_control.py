@@ -27,10 +27,15 @@ EXTENSION = re.compile(r"[0-9]{1,12}")
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)")
 COMMAND_KEYS = {"request_id", "client_id", "extension", "route", "member", "expected_revision", "pbx_epoch", "expires_at"}
 MESSAGES = {
-    "invalid_request": (400, "Ungültiger Auftrag."), "unknown_client": (400, "Unbekannter Arbeitsplatz."),
+    "call_conflict": (409, "Gespräch oder Nebenstelle inzwischen geändert."),
+    "unknown_call": (404, "Gespräch nicht gefunden."),
+    "invalid_target": (400, "Unzulässiges Rufziel."),
+    "extension_busy": (409, "Die Nebenstelle ist bereits belegt."),
+    "invalid_cursor": (409, "Aktuellen Gesprächsstand abrufen."),
+    "invalid_request": (400, "Ungültiger Auftrag."), "unknown_client": (400, "Unbekannte Schaltkennung."),
     "unknown_extension": (400, "Unbekannte Nebenstelle."), "unknown_route": (400, "Unbekannte Rufgruppe."),
     "unauthenticated": (401, "Anmeldung fehlgeschlagen."), "forbidden_network": (403, "Zugriff aus diesem Netz gesperrt."),
-    "client_forbidden": (403, "Arbeitsplatz nicht freigegeben."), "global_disabled": (403, "Fernsteuerung ist deaktiviert."),
+    "client_forbidden": (403, "Zugriff nicht freigegeben."), "global_disabled": (403, "Fernsteuerung ist deaktiviert."),
     "admin_locked": (403, "Änderung administrativ gesperrt."), "not_eligible": (403, "Nebenstelle nicht für diese Gruppe freigegeben."),
     "not_found": (404, "Schnittstelle nicht gefunden."), "request_not_found": (404, "Auftrag nicht gefunden."),
     "method_not_allowed": (405, "Methode nicht freigegeben."), "payload_too_large": (413, "Anfrage zu groß."),
@@ -289,7 +294,7 @@ class Controller:
             raise fail("invalid_request")
         if _revision(state) != command["expected_revision"]:
             raise fail("revision_conflict")
-        if policy.workplace_mode == "selected" and command["client_id"] not in policy.workplace_ids:
+        if not policy.permitted_clients({command["client_id"]}):
             raise fail("client_forbidden")
         if command["extension"] not in policy.members:
             raise fail("unknown_extension")
@@ -349,12 +354,13 @@ class Controller:
             raise SourceError("Rufgruppen konnten nicht bestätigt werden")
         return current
 
-    def set_local_member(self, config: AppConfig, revision: str, route: str, extension: str, member: bool) -> None:
+    def set_local_member(self, config: AppConfig, revision: str | None, route: str, extension: str, member: bool) -> None:
         """Set participation from the privileged local admin, keeping the restart defaults."""
         with self.journal.locked():
             state = self.journal.load()
             policy = policy_for(config)
-            if (state is None or state["process"] != self.plant.process_key() or _revision(state) != revision
+            if (state is None or state["process"] != self.plant.process_key()
+                    or (revision is not None and _revision(state) != revision)
                     or state["policy"] != policy.export() or self.journal.pending()):
                 raise SourceError("Rufgruppenstand geändert oder noch nicht bestätigt. Bitte neu laden.")
             if route not in ROUTES or extension not in policy.members or type(member) is not bool:

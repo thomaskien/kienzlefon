@@ -9,8 +9,13 @@
 
 from __future__ import annotations
 
+import json
+import wave
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from kienzlefon.models import CallState, CallType, FieldName
 from kienzlefon.crypto import EncryptionError
@@ -249,6 +254,44 @@ def test_output_failure_marks_worker_unready_and_keeps_call(app_config) -> None:
     assert '"ready": false' in health
 
 
+@pytest.mark.parametrize("commander_ip", ["", "192.0.2.1"])
+@pytest.mark.parametrize("outcome", ["Text", "", TypeError("metadata_errors")])
+def test_worker_checks_local_speech_before_accepting_calls(app_config, monkeypatch, commander_ip, outcome):
+    config = replace(app_config, whisper=replace(app_config.whisper, commander_ip=commander_ip))
+    worker = Worker(config)
+    events = []
+
+    def transcribe(path, field):
+        assert field == FieldName.REASON
+        with wave.open(str(path), "rb") as wav:
+            assert wav.getnframes() > wav.getframerate()
+        assert not worker.heartbeat.ready
+        events.append("local")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def poll():
+        assert worker.heartbeat.ready
+        events.append("ready")
+        worker.stop_event.set()
+        return None
+
+    monkeypatch.setattr("kienzlefon.worker.FasterWhisperTranscriber",
+                        lambda config: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr(worker, "_install_signal_handlers", lambda: None)
+    monkeypatch.setattr(worker, "_claim_next_if_admitted", poll)
+    if outcome == "Text":
+        worker.run()
+        assert events == ["local", "ready"]
+    else:
+        with pytest.raises((TypeError, RuntimeError), match="metadata_errors|Selbsttest"):
+            worker.run()
+        assert events == ["local"]
+        health = json.loads(worker.heartbeat.path.read_text())
+        assert health["ready"] is False and health["last_error"]
+
+
 def test_faster_whisper_routes_fields_and_loads_unique_models_once(app_config) -> None:
     created: list[FakeWhisperModel] = []
 
@@ -293,6 +336,7 @@ def test_faster_whisper_routes_fields_and_loads_unique_models_once(app_config) -
     )
     assert models["large-v3-turbo"].calls[1]["initial_prompt"] is None
 def test_commander_outage_falls_back_with_the_original_audio_and_field(app_config, tmp_path, monkeypatch):
+    app_config.source.write_text(app_config.source.read_text().replace('commander_ip = ""', 'commander_ip = "192.0.2.42"'))
     wav = tmp_path / "namen.wav"
     wav.write_bytes(b"synthetischer test")
     local = SimpleNamespace(transcribe=lambda path, field: f"{path.name}:{field.value}")

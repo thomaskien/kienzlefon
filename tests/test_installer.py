@@ -1,5 +1,5 @@
 # kienzlefon tests
-# Version: 2.7
+# Version: 3.2.2
 # Changelog:
 # - 2.4.0: Integriertes Webinterface und einheitliche Versionsfuehrung getestet.
 # - 2.3.2: Patchrelease fuer die sofortige AI-Medienbridge freigegeben.
@@ -285,9 +285,9 @@ def test_installer_requires_explicit_start_confirmation() -> None:
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 0
-    assert "Version: 2.7" in result.stdout
-    assert "Installation nicht gestartet." in result.stdout
+    assert result.returncode == 2
+    assert "Version: 3.2.2" in result.stdout
+    assert "Installation nicht gestartet." in result.stderr
 
 
 def _run_webinterface_offer(
@@ -839,9 +839,14 @@ def test_configuration_dialog_always_offers_direct_lines_commander_and_audio(app
 
     root = Path.cwd()
     cfg = app_config.source
+    token_file = cfg.parent / "commander-token-192.0.2.42"
+    previous_token = "test-token-vor-update"
+    new_token = "test-token-neu.42"
     if mode == "neu":
         cfg.unlink()
     else:
+        token_file.write_text(previous_token + "\n")
+        token_file.chmod(0o600)
         text = cfg.read_text().replace('audio_beilegen = false', 'audio_beilegen = true')
         # Use a working, existing second registration.
         text = text.replace('[sip_rotes_telefon]\naktiv = false\nrufnummer = ""\nbenutzer = ""\npasswort = ""\ndomain = ""',
@@ -862,12 +867,23 @@ def test_configuration_dialog_always_offers_direct_lines_commander_and_audio(app
 source "$1"
 CONFIG_DIR="$2"; CONFIG_FILE="$3"; VENV="$2"; SOURCE_TARGET="$4"; MODE="$5"; PUBLIC_KEY_FILE="$6"
 KFX_PHONE_IN_SIP_NUMBER=4912345
+KFX_ENV="$2/basis.env"
+cat > "$KFX_ENV" <<'ENV'
+KFX_PHONE_IN_SIP_NUMBER=4912345
+KFX_PHONE_IN_SIP_DOMAIN=sip.example.org
+KFX_PHONE_IN_SIP_USER=foo
+KFX_PHONE_IN_SIP_PASSWORD=bar
+KFX_PHONE_ENDPOINT_201_PASSWORD=test201
+KFX_PHONE_ENDPOINT_202_PASSWORD=test202
+KFX_PHONE_ENDPOINT_203_PASSWORD=test203
+ENV
 chown(){ :; }
 ask_yes_no(){
   printf 'Frage %s | %s\n' "$2" "$3"
   local answer=n
   case "$2" in
     Vorhandene*Kienzlefon-Konfiguration*) [[ "$MODE" != update* ]] || answer=y ;;
+    Gespeicherten*Kienzledoku-Commander-Token*) [[ "$MODE" != update ]] || answer=y ;;
     Zeitprofile\ jetzt*) [[ "$MODE" == update-defekte-zeit ]] || answer=y ;;
     Audio\ beilegen*) [[ "$MODE" != neu ]] || answer=y ;;
     Der\ lokale\ Praxis-Abholer*|Beide\ Modelle*) answer=y ;;
@@ -889,15 +905,22 @@ ask_value(){
 }
 collect_configuration
 """
+    answers = {
+        "neu": new_token + "\n",
+        "update": "",
+        "neukonfiguration": new_token + "\n",
+        "update-defekte-zeit": "\n08:\n08:00-12:00\n",
+    }
     result = subprocess.run(
         ["bash", "-c", script, "dialog", root / "kienzlefon-installer.sh", tmp_path, cfg,
          root, mode, app_config.telepraxis.public_key],
         env={**os.environ, "PYTHONPATH": str(root)}, capture_output=True, text=True, timeout=40,
-        input="08:\n08:00-12:00\n" if mode == "update-defekte-zeit" else "",
+        input=answers[mode] + "n\n",
     )
     assert result.returncode == 0, result.stderr
-    for label in ("die direkte Praxisqueue", "den Rufweg ROT"):
-        assert result.stdout.count(f"Frage Separate externe Rufnummer fuer {label} einrichten oder aendern?") == 1
+    assert result.stdout.count("Weitere Eingangsrufnummer einrichten?") == 1
+    lines = tomllib.loads(cfg.read_text())["telefonie"]["lines"]
+    assert {line["id"] for line in lines} == ({"main"} if mode == "neu" else {"main", "direct-red"})
     assert result.stdout.count("Frage IP-Adresse des kienzledoku-Commanders") == 1
     assert f"Audio beilegen? Bei Nein wird nur JSON ausgegeben. | {'n' if mode == 'neu' else 'j'}" in result.stdout
     data = tomllib.loads(cfg.read_text())
@@ -905,11 +928,37 @@ collect_configuration
         assert result.stdout.count("[oeffnungszeiten].montag korrigieren") == 2
         assert data["oeffnungszeiten"]["montag"] == ["08:00-12:00"]
     assert data["whisper"]["commander_ip"] == "192.0.2.42"
+    for token in (new_token, previous_token):
+        assert token not in result.stdout + result.stderr + cfg.read_text()
+    if mode == "update-defekte-zeit":
+        assert not token_file.exists()
+    else:
+        assert token_file.read_text().strip() == (previous_token if mode == "update" else new_token)
+        assert token_file.stat().st_mode & 0o777 == 0o600
     assert data["telepraxis"]["demo"] is (mode != "neu")
     assert data["telepraxis"]["audio_beilegen"] is (mode == "neu")
     assert ("Frage Der lokale Praxis-Abholer" in result.stdout) is (mode == "neu")
     if mode != "neu":
         assert data["sip_rotes_telefon"]["passwort"] == "old-rot"
+
+
+def test_installer_keeps_web_disabled_commander_and_ip_on_enter(app_config, tmp_path):
+    cfg = app_config.source
+    address = "192.0.2.42"
+    text = cfg.read_text().replace('commander_ip = ""', f'commander_ip = "{address}"')
+    cfg.write_text(text.replace("commander_aktiv = true", "commander_aktiv = false"))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/python").symlink_to(os.sys.executable)
+    script = '''
+source "$1"
+CONFIG_FILE="$2"
+VENV="$3"
+collect_commander_configuration
+printf '%s %s' "$KZF_COMMANDER_ENABLED" "$KZF_COMMANDER_IP"
+'''
+    result = subprocess.run(["bash", "-c", script, "test", "./kienzlefon-installer.sh", cfg, tmp_path],
+                            input="\n", capture_output=True, text=True, check=True)
+    assert result.stdout == "false " + address
 
 
 def test_endpoint_credentials_are_separate_from_provider_configuration(app_config, capsys, tmp_path, monkeypatch):

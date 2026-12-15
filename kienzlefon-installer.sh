@@ -2,7 +2,7 @@
 # ==============================================================================
 # kienzlefon-installer.sh
 #
-# Version: 2.7
+# Version: 3.2.2
 # Changelog:
 # - 2.6.12: Nebenstellennamen in Asterisk uebernehmen und nach dem PJSIP-Reload pruefen.
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
@@ -42,7 +42,7 @@
 
 set -Eeuo pipefail
 
-VERSION="2.7"
+VERSION="3.2.2"
 PROJECT_URL="https://github.com/thomaskien/kienzlefon"
 ARCHIVE_URL="${PROJECT_URL}/archive/refs/heads/main.tar.gz"
 KFX_INSTALLER_URL="https://raw.githubusercontent.com/thomaskien/kienzlefax-fuer-linux/main/kienzlefax-installer.sh"
@@ -410,39 +410,64 @@ update_existing_whisper_models(){
     --standard-model "$KZF_MODEL_STANDARD" \
     --name-model "$KZF_MODEL_NAMES" \
     --medication-model "$KZF_MODEL_MEDICATIONS" \
-    --commander-ip "$KZF_COMMANDER_IP"
+    --commander-ip "$KZF_COMMANDER_IP" --commander-enabled "$KZF_COMMANDER_ENABLED"
+}
+
+configure_commander_token(){
+  local file="$1" token="" keep=""
+  if [[ -f "$file" ]]; then
+    ask_yes_no keep "Gespeicherten Kienzledoku-Commander-Token fuer ${KZF_COMMANDER_IP} beibehalten?" "j"
+    [[ "$keep" != "y" ]] || return 0
+    printf 'Neuen Token eingeben oder mit Enter den gespeicherten Token entfernen.\n'
+  fi
+  IFS= read -r -s -p "Kienzledoku-Commander-Token (optional): " token || die "Token-Eingabe abgebrochen."
+  printf '\n'
+  if [[ -n "$token" ]]; then
+    printf '%s' "$token" | "${VENV}/bin/python" -m kienzlefon.commander_token "$file"
+  elif [[ -f "$file" ]]; then
+    rm -f -- "$file"
+  fi
 }
 
 collect_commander_configuration(){
-  local current="" choice=""
+  local current="" default="-" choice="" file=""
   if [[ -r "$CONFIG_FILE" ]]; then
-    current="$("${VENV}/bin/python" -c \
-      'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb")).get("whisper", {}).get("commander_ip", ""))' \
-      "$CONFIG_FILE")"
+    read -r default current < <("${VENV}/bin/python" - "$CONFIG_FILE" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    settings = tomllib.load(handle).get("whisper", {})
+ip = settings.get("commander_ip", "")
+default = ip if settings.get("commander_aktiv", True) else ""
+print(default or "-", ip)
+PY
+    )
   fi
   while true; do
-    ask_value choice "IP-Adresse des kienzledoku-Commanders im Praxisnetz (- = nur CPU)" "${current:--}"
+    ask_value choice "IP-Adresse des kienzledoku-Commanders im Praxisnetz (- = nur CPU)" "$default"
     if [[ "$choice" == "-" ]]; then
-      KZF_COMMANDER_IP=""
+      KZF_COMMANDER_IP="$current"
+      KZF_COMMANDER_ENABLED=false
       break
     fi
-    if "${VENV}/bin/python" - "$choice" <<'PY'
+    if file="$("${VENV}/bin/python" - "$choice" "$CONFIG_FILE" <<'PY'
 import sys
-from ipaddress import ip_address
+from pathlib import Path
+from kienzlefon.commander_token import token_path
 try:
-    address = ip_address(sys.argv[1])
+    print(token_path(Path(sys.argv[2]), sys.argv[1]))
 except ValueError:
     raise SystemExit(1)
-raise SystemExit(int(address.is_unspecified or address.is_multicast
-                     or bool(getattr(address, "scope_id", None))))
 PY
+)"
     then
       KZF_COMMANDER_IP="$choice"
+      KZF_COMMANDER_ENABLED=true
+      configure_commander_token "$file"
       break
     fi
     printf 'Bitte eine gueltige IP-Adresse oder - eingeben.\n'
   done
-  export KZF_COMMANDER_IP
+  export KZF_COMMANDER_IP KZF_COMMANDER_ENABLED
 }
 
 update_existing_tts(){
@@ -614,18 +639,24 @@ PY
   printf '     Er holt die verschlüsselten Vorgänge ab und entschlüsselt sie vor Ort.\n'
   printf '     Die Anfragen werden ausschließlich in der Praxis bearbeitet.\n'
   while true; do
-    ask_value choice "Auswahl (1 oder 2)" "$default"
+    case "${KZF_ZUSTELLUNG:-}" in
+      direktapp) choice=1 ;;
+      verschluesseler) choice=2 ;;
+      *) ask_value choice "Auswahl (1 oder 2)" "$default" ;;
+    esac
     case "$choice" in 1|2) break ;; esac
     printf 'Bitte 1 oder 2 eingeben.\n'
   done
   KZF_DEMO_MODE="n"
   KZF_DEMO_ANONYMIZE="n"
   KZF_DELIVERY_PUBLIC_KEY="${current[2]:-$PUBLIC_KEY_FILE}"
+  local key_file="$KZF_DELIVERY_PUBLIC_KEY"
+  [[ "$key_file" == /* ]] || key_file="$CONFIG_DIR/$key_file"
   if [[ "$choice" == "1" ]]; then
     KZF_DEMO_MODE="y"
     KZF_DELIVERY_PUBLIC_KEY=""
     [[ "${current[3]:-n}" != "j" ]] || KZF_DEMO_ANONYMIZE="y"
-  elif [[ ! -f "$KZF_DELIVERY_PUBLIC_KEY" ]] || ! validated_public_key "$KZF_DELIVERY_PUBLIC_KEY" >/dev/null; then
+  elif [[ ! -f "$key_file" ]] || ! validated_public_key "$key_file" >/dev/null; then
     collect_delivery_public_key
     KZF_DELIVERY_PUBLIC_KEY="$PUBLIC_KEY_FILE"
   fi
@@ -869,7 +900,7 @@ prepare_source(){
 
 install_packages(){
   export DEBIAN_FRONTEND=noninteractive
-  local packages=(python3 python3-venv python3-pip ffmpeg curl wget openssl rsync acl libgomp1)
+  local packages=(python3 python3-venv python3-pip ffmpeg curl wget openssl rsync acl libgomp1 iproute2)
   [[ "${KOMBI:-n}" != "y" ]] || packages+=(php-cli)
   apt-get update
   apt-get -o DPkg::Lock::Timeout=300 install -y "${packages[@]}"
@@ -885,8 +916,15 @@ PY
 copy_and_install_project(){
   install -d -m 0755 "$INSTALL_ROOT" "$SOURCE_TARGET"
   if [[ "$(readlink -f "$SOURCE_DIR")" != "$(readlink -f "$SOURCE_TARGET")" ]]; then
-    rsync -a --checksum --delete --exclude '.git/' --exclude '.venv/' --exclude '__pycache__/' \
-      "${SOURCE_DIR}/" "${SOURCE_TARGET}/"
+    local listing="$SOURCE_DIR/scripts/package-files.txt" helper=install-kienzlefon-qwen3-tts-v1.5.sh
+    if [[ "$KOMBI" == n && ! -e "$SOURCE_DIR/$helper" ]]; then
+      # Legacy standalone setup can explicitly fetch the pinned helper later.
+      listing=-
+    fi
+    rsync -a --checksum --files-from="$listing" \
+      "${SOURCE_DIR}/" "${SOURCE_TARGET}/" < <(if [[ "$listing" == - ]]; then
+        grep -Fxv "$helper" "$SOURCE_DIR/scripts/package-files.txt"
+      fi)
   fi
   if [[ ! -x "${VENV}/bin/python" ]]; then
     python3 -m venv "$VENV"
@@ -1558,6 +1596,12 @@ read_main_outbound(){
 }
 
 collect_configuration(){
+  collect_base_configuration
+  sep "Eingangsrufnummern und Nebenstellen"
+  "${VENV}/bin/python" -m kienzlefon.installer_directory --config "$CONFIG_FILE" --env "$KFX_ENV"
+}
+
+collect_base_configuration(){
   local reuse="" reconfigure_times="" suggested_red
   if [[ -r "$CONFIG_FILE" ]]; then
     migrate_version_1_8
@@ -1575,11 +1619,11 @@ collect_configuration(){
       else
         update_existing_times repair
       fi
-      configure_additional_extensions
-      configure_special_queue
+      if ! grep -Fxq '[telefonie]' "$CONFIG_FILE"; then
+        configure_additional_extensions
+        configure_special_queue
+      fi
       read_main_outbound
-      collect_direct_numbers
-      update_existing_direct_numbers
       configure_provider_target_formats
       collect_delivery_configuration
       update_existing_delivery
@@ -1598,8 +1642,17 @@ collect_configuration(){
     previous_name="$("${VENV}/bin/python" -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["praxis"]["name"])' "$CONFIG_FILE")"
   fi
   ask_value KZF_PRACTICE_NAME "Praxisname fuer die Ansagen" "$previous_name"
-  ask_value KZF_CHANNEL "Telepraxis-Kanal/SSH-Benutzer" "dahl"
-  ask_value KZF_OUTPUT_DIR "Telepraxis-Ausgabeverzeichnis" "/srv/telepraxis/${KZF_CHANNEL}/inbox"
+  if [[ -n "${KZF_PRAXIS:-}" ]]; then
+    KZF_CHANNEL="$KZF_PRAXIS"
+    KZF_OUTPUT_DIR="/srv/telepraxis/${KZF_CHANNEL}/inbox"
+  else
+    while true; do
+      ask_value KZF_CHANNEL "Telepraxis-Kanal/SSH-Benutzer" "dahl"
+      [[ "$KZF_CHANNEL" =~ ^[a-z][a-z0-9-]{0,28}$ && ! "$KZF_CHANNEL" =~ ^(root|www-data|state)$ ]] && break
+      printf 'Ungueltige Praxiskennung.\n'
+    done
+    ask_value KZF_OUTPUT_DIR "Telepraxis-Ausgabeverzeichnis" "/srv/telepraxis/${KZF_CHANNEL}/inbox"
+  fi
   collect_delivery_configuration
   collect_statistics_configuration
   collect_tts_configuration
@@ -1638,8 +1691,7 @@ collect_configuration(){
 
   collect_time_configuration
 
-  collect_direct_numbers
-
+  # V3 collects every additional number in a single loop after base configuration.
   read_main_outbound
   KZF_OUT_COUNTS="${KFX_PHONE_OUT_COUNTS_PROVIDER_LIMIT:-y}"
   KZF_FIRST_EXTENSION="${KFX_PHONE_FIRST_EXTENSION:-201}"
@@ -1736,6 +1788,7 @@ set_value("whisper", "modell_standard", os.environ["KZF_MODEL_STANDARD"])
 set_value("whisper", "modell_namen", os.environ["KZF_MODEL_NAMES"])
 set_value("whisper", "modell_medikamente", os.environ["KZF_MODEL_MEDICATIONS"])
 set_value("whisper", "commander_ip", os.environ.get("KZF_COMMANDER_IP", ""))
+set_value("whisper", "commander_aktiv", os.environ.get("KZF_COMMANDER_ENABLED", "true") == "true")
 set_value("telepraxis", "kanal", os.environ["KZF_CHANNEL"])
 set_value("telepraxis", "ausgabeverzeichnis", os.environ["KZF_OUTPUT_DIR"])
 demo_mode = os.environ["KZF_DEMO_MODE"] == "y"
@@ -1774,19 +1827,6 @@ for section, prefix in (
 ):
     for key, value in schedule(prefix).items():
         set_value(section, key, value)
-
-for section, prefix in (
-    ("sip_direkte_queue", "KZF_QUEUE_LINE"),
-    ("sip_rotes_telefon", "KZF_RED_LINE"),
-):
-    set_value(section, "aktiv", os.environ[f"{prefix}_AKTIV"] == "y")
-    set_value(section, "rufnummer", os.environ[f"{prefix}_DID"])
-    set_value(section, "benutzer", os.environ[f"{prefix}_USER"])
-    set_value(section, "passwort", os.environ[f"{prefix}_PASSWORD"])
-    set_value(section, "domain", os.environ[f"{prefix}_DOMAIN"])
-    set_value(section, "outbound_proxy", os.environ[f"{prefix}_PROXY"])
-    set_value(section, "expiration", int(os.environ[f"{prefix}_EXPIRATION"]))
-    set_value(section, "ausgehend_verwenden", os.environ[f"{prefix}_OUTBOUND"] == "y")
 
 temporary = target.with_name(f".{target.name}.tmp.{os.getpid()}")
 temporary.write_text(text, encoding="utf-8")
@@ -2082,13 +2122,14 @@ WantedBy=multi-user.target
 EOF
   chmod 0644 /etc/systemd/system/kienzlefon-worker.service
   systemctl daemon-reload
-  systemctl enable kienzlefon-worker.service
+  [[ "${KZF_UNIT_ONLY:-n}" == y ]] || systemctl enable kienzlefon-worker.service
 }
 
 install_admission_listener_unit(){
   local enabled bind_ip bind_port
   enabled="$(${VENV}/bin/python -c 'import sys,tomllib; print("y" if tomllib.load(open(sys.argv[1],"rb"))["ki_integration"]["aktiv"] else "n")' "$CONFIG_FILE")"
   if [[ "$enabled" != "y" ]]; then
+    [[ "${KZF_UNIT_ONLY:-n}" != y ]] || return 0
     systemctl disable --now kienzlefon-admission-listener.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/kienzlefon-admission-listener.service
     systemctl daemon-reload
@@ -2127,6 +2168,7 @@ WantedBy=multi-user.target
 EOF
   chmod 0644 /etc/systemd/system/kienzlefon-admission-listener.service
   systemctl daemon-reload
+  [[ "${KZF_UNIT_ONLY:-n}" != y ]] || return 0
   systemctl enable kienzlefon-admission-listener.service
   systemctl restart kienzlefon-admission-listener.service
   systemctl is-active --quiet kienzlefon-admission-listener.service \
@@ -2247,7 +2289,7 @@ WantedBy=multi-user.target
 EOF
   chmod 0644 /etc/systemd/system/kienzlefon-control.service
   systemctl daemon-reload
-  systemctl enable --now kienzlefon-control.service
+  [[ "${KZF_UNIT_ONLY:-n}" == y ]] || systemctl enable --now kienzlefon-control.service
 }
 
 configure_local_routing(){
@@ -2302,8 +2344,8 @@ configure_asterisk(){
       fi
       die "Asterisk hat die Rufgruppen bei der Initialisierung nicht bestätigt."
     fi
-    install_control_unit
-    systemctl restart kienzlefon-control.service
+    [[ "${KZF_UNIT_ONLY:-n}" == y ]] || install_control_unit
+    [[ "${KZF_UNIT_ONLY:-n}" == y ]] || systemctl restart kienzlefon-control.service
   fi
   "${VENV}/bin/kienzlefon-queue-setup" verify --config "$CONFIG_FILE"
   "${VENV}/bin/kienzlefon-transfer-setup" verify --config "$CONFIG_FILE"
@@ -2407,7 +2449,7 @@ main(){
   done
   [[ "$MIT_T2MED" == "n" || "$KOMBI" == "y" ]] || die "--mit-t2med setzt --kombi voraus."
   printf 'Kienzlefon Installer\nVersion: %s\n\n' "$VERSION"
-  if [[ "$KOMBI" == "n" ]]; then
+  if [[ "$KOMBI" == "n" && "${KZF_BESTAETIGT:-n}" != "y" ]]; then
     ask_yes_no install_now "Kienzlefon jetzt installieren?" "n"
     if [[ "$install_now" != "y" ]]; then
       trap - ERR
@@ -2443,6 +2485,7 @@ main(){
   if [[ "$KOMBI" == "n" || "$MIT_T2MED" == "y" ]]; then
     "${VENV}/bin/kienzlefon-middleware" configure "${middleware_args[@]}"
   fi
+  "$VENV/bin/python" -Ic 'import sys; from pathlib import Path; from kienzlefon.control_transition import prepare_control; prepare_control(Path(sys.argv[1]))' "$CONFIG_FILE"
   configure_hold_music
   collect_regeneration_choice
   "${VENV}/bin/kienzlefon-config" --config "$CONFIG_FILE"
@@ -2450,7 +2493,9 @@ main(){
   if [[ "$demo_mode" == "y" ]]; then
     printf 'Lokale Ablage in der Praxis (unverschlüsselt).\n'
   else
-    openssl pkey -pubin -in "$KZF_DELIVERY_PUBLIC_KEY" -noout >/dev/null
+    local key_check="$KZF_DELIVERY_PUBLIC_KEY"
+    [[ "$key_check" == /* ]] || key_check="$CONFIG_DIR/$key_check"
+    openssl pkey -pubin -in "$key_check" -noout >/dev/null
   fi
   sep "Asterisk-Vorpruefung"
   "${VENV}/bin/kienzlefon-transfer-setup" preflight --config "$CONFIG_FILE"
@@ -2472,6 +2517,7 @@ main(){
   sep "Optionale Wartemusik"
   install_hold_music
   sep "Asterisk integrieren"
+  if declare -F fon_frei >/dev/null; then fon_frei; fi
   "${VENV}/bin/kienzlefon-middleware" install "${middleware_args[@]}"
   configure_asterisk
   start_and_verify
@@ -2535,5 +2581,30 @@ PY
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
+  trap - ERR
+  case "${1:-}" in
+    --help|-h)
+      printf 'Kienzlefon %s\n' "$VERSION"
+      printf '%s\n' 'Ohne Parameter: eigenständiges Menü' \
+        '--status | --pruefen | --update | --konfigurieren' \
+        '--installieren | --konfigurieren  --direktapp|--verschluesseler [--mit-t2med] --praxis NAME' \
+        '--kombi [--mit-t2med]'
+      exit 0 ;;
+  esac
+  if [[ ! -r "$SCRIPT_DIR/scripts/fon_modul.py" ]]; then
+    if [[ $# -eq 0 && ! -f "$SCRIPT_DIR/pyproject.toml" ]]; then
+      ask_yes_no bootstrap "Vollständigen Kienzlefon-Installer laden?" n
+      [[ "$bootstrap" == y ]] || exit 2
+      prepare_source
+      [[ -f "$SOURCE_DIR/scripts/fon_modul.py" ]] || die "Bitte vollständiges Modulpaket verwenden."
+      exec bash "$SOURCE_DIR/kienzlefon-installer.sh"
+    fi
+    printf 'Unvollständiges Modulpaket.\n' >&2
+    exit 3
+  fi
+  python3 -IB -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+    printf 'Python ab Version 3.11 erforderlich.\n' >&2
+    exit 3
+  }
+  exec python3 -IB "$SCRIPT_DIR/scripts/fon_modul.py" "$@"
 fi

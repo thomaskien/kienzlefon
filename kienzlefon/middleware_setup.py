@@ -1,4 +1,4 @@
-"""Interactive installer for the AMI side of the separate middleware."""
+"""Set up a Control v2 connection or maintain a pre-existing AMI integration."""
 from __future__ import annotations
 
 import argparse
@@ -85,6 +85,8 @@ def raw_telephones(raw: dict) -> dict[str, str]:
         result[str(ivr["rote_nebenstelle"])] = "Rotes Telefon"
     result.update({str(n): "Zusaetzliches Telefon" for n in
                    raw.get("zusaetzliche_nebenstellen", {}).get("nebenstellen", [])})
+    if "telefonie" in raw:
+        result = {p["extension"]: p["label"] for p in raw["telefonie"]["phones"]}
     ai = raw.get("ki_integration", {})
     if ai.get("aktiv", False):
         result.update({str(n): "KI-Nebenstelle" for n in
@@ -281,6 +283,7 @@ def install(path: Path, etc: Path, rotate: bool = False, *, kombi: bool = False)
             raise RuntimeError("AMI-Konfiguration gespeichert, aber manager reload fehlgeschlagen")
     if previous and (
         rotate or not config.middleware.enabled
+        or (not previous.get("call_control") and (read_connection(path.parent) or {}).get("call_control"))
         or previous.get("ami", {}).get("username") != config.middleware.username
         or previous.get("allowed_source_ip") != config.middleware.source_ip
     ):
@@ -307,15 +310,29 @@ def main() -> None:
     parser.add_argument("action", choices=["configure", "install", "show-secret", "rotate-secret"])
     parser.add_argument("--config", type=Path, default=Path("/etc/kienzlefon/kienzlefon.toml"))
     parser.add_argument("--asterisk-dir", type=Path, default=Path("/etc/asterisk"))
+    parser.add_argument("--legacy-ami", action="store_true", help="Ausdrücklich den bisherigen AMI-Modus einrichten")
     parser.add_argument("--kombi", action="store_true",
-                        help="Im Kombi-Installer AMI bei configure aktivieren und Zugangsdaten behalten")
+                        help="T2med-Anbindung im Kombi-Installer aktivieren")
     args = parser.parse_args()
     if args.kombi and args.action not in {"configure", "install"}:
         parser.error("--kombi gilt fuer configure und install")
     try:
         if args.action == "configure":
-            configure(args.config, args.asterisk_dir, kombi=args.kombi)
+            from .control_listener import dialog
+            if args.legacy_ami:
+                if (args.config.parent / "control-retired").exists():
+                    raise ValueError("Der alte Zugang wurde stillgelegt.")
+                configure(args.config, args.asterisk_dir, kombi=args.kombi)
+            elif (not args.kombi and load_config(args.config).middleware.enabled
+                    and not (args.config.parent / "control-retired").exists()
+                    and yes("Bisherige AMI-Anbindung bearbeiten?", False)):
+                configure(args.config, args.asterisk_dir)
+            else:
+                dialog(args.config, args.kombi)
         elif args.action in {"install", "rotate-secret"}:
+            if (args.config.parent / "control-link.json").exists() and (
+                    args.kombi or not load_config(args.config).middleware.enabled):
+                return
             install(args.config, args.asterisk_dir, rotate=args.action == "rotate-secret", kombi=args.kombi)
         else:
             # Deliberately bypass stdout/tee installer logs; requires a controlling terminal.

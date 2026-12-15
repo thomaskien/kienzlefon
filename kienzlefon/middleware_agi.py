@@ -10,7 +10,7 @@ from .config import AppConfig, load_config
 from .dialing import decide_number
 
 
-def validate_call(config: AppConfig, *, request_id: str, client_id: str,
+def validate_call(config: AppConfig, *, request_id: str,
                   extension: str, endpoint: str, number: str) -> tuple[str, str, str]:
     options = config.middleware
     if not options.enabled or not options.click_to_dial:
@@ -19,8 +19,6 @@ def validate_call(config: AppConfig, *, request_id: str, client_id: str,
         raise ValueError("Nebenstelle nicht freigegeben oder Kanal passt nicht")
     if str(uuid.UUID(request_id)) != request_id.lower():
         raise ValueError("Ungueltige RequestId")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", client_id):
-        raise ValueError("Ungueltige Client-ID")
     if not re.fullmatch(r"\+?[0-9]{3,32}", number):
         raise ValueError("Ungueltige Zielrufnummer")
     if number in config.local_extensions:
@@ -28,6 +26,9 @@ def validate_call(config: AppConfig, *, request_id: str, client_id: str,
     decision = decide_number(config.dial_rules, number)
     if not decision.allowed:
         raise ValueError("Zielrufnummer nicht freigegeben")
+    if config.directory:
+        from .directory import outbound
+        return decision.normalized, *outbound(config, extension)
     first = config.asterisk.first_queue_extension
     queue = {str(n) for n in range(first, first + config.asterisk.queue_extension_count)}
     route = config.asterisk.direct_queue if extension in queue else (
@@ -50,7 +51,6 @@ def main() -> None:
         number, endpoint, caller_id = validate_call(
             config,
             request_id=channel.get_variable("KF_C2D_ID"),
-            client_id=channel.get_variable("KF_C2D_CLIENT"),
             extension=channel.get_variable("KF_C2D_EXTENSION"),
             endpoint=channel.get_variable("CHANNEL(endpoint)"),
             number=channel.get_variable("KF_C2D_TARGET"),

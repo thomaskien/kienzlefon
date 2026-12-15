@@ -1,4 +1,4 @@
-"""Restricted Control API v1 served by Kienzlefon on a private address."""
+"""Restricted Control APIs v1 and v2 served by Kienzlefon on a private address."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import ssl
 import os
 import re
 import socket
@@ -18,6 +19,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .control_link import IDENTITY, Links, dispatch
+from .control_statistics import Statistics
 from .config import AppConfig, ConfigError, load_config
 from .telephony_ami import AmiSettings, AsteriskPlant
 from .telephony_control import CLIENT, MAX_AGE_MS, RETENTION, UUID, ControlError, Controller, Journal, SourceError, parse_command, stamp
@@ -96,6 +99,8 @@ def principal(path: Path, header: str) -> tuple[str, set[str] | None]:
 
 
 def permits_queued_request(config: AppConfig, identity: str, client: str) -> bool:
+    if identity in {"t2med-counters", "t2med-routing"} and (config.source.parent / "control-retired").exists():
+        return False
     entry = credentials(config.control_api.credentials_file).get(identity)
     return entry is not None and (entry[1] is None or client in entry[1])
 
@@ -107,18 +112,33 @@ class ControlService:
         self.control_settings = config.control_api
         self.journal = journal
         self.plant = plant
-        self.controller = Controller(journal, plant, permits_queued_request)
+        self.links = Links(journal.directory)
+        self.statistics = Statistics(journal, config.control_api.pbx_id)
+        self.shared_link = None
+
+        def permitted(cfg, identity, client):
+            if identity.startswith(IDENTITY):
+                return self.links.permits(cfg, identity[len(IDENTITY):], client)
+            return permits_queued_request(cfg, identity, client)
+        self.controller = Controller(journal, plant, permitted)
         self.live = LiveMonitor(plant)
         self.epoch: str | None = None
+        from .call_control import Calls
+        self.calls = Calls(self) if config.directory is not None else None
         self.last_prune = 0.0
 
     def _current_config(self) -> AppConfig:
+        before = self.source.read_bytes()
         config = load_config(self.source)
+        if self.source.read_bytes() != before:
+            raise ValueError("Anlagenkonfiguration wird gewechselt")
         if config.control_api != self.control_settings:
             self.controller.snapshot = None
             self.live.snapshot = None
             raise ValueError("Control-Konfiguration wurde geändert, Dienst neu starten")
         self.config = config
+        if self.calls:
+            self.calls.config_bytes = before
         return config
 
     def poll(self) -> None:
@@ -138,6 +158,8 @@ class ControlService:
                 self.live.reason = "source_incomplete"
         if time.monotonic() - self.last_prune >= 3600:
             self.journal.prune()
+            if self.calls:
+                self.calls.prune()
             self.last_prune = time.monotonic()
 
     def capabilities(self) -> dict:
@@ -160,6 +182,10 @@ class ControlService:
             started = time.monotonic()
             try:
                 self.poll()
+                if self.calls and self.epoch:
+                    while not stop.is_set() and time.monotonic() - started < 2:
+                        self.calls.sync()
+                        stop.wait(0.15)
                 previous_error = False
             except (SourceError, OSError, ValueError, ConfigError, sqlite3.Error):
                 if not previous_error:
@@ -174,17 +200,36 @@ class ControlService:
 class ControlServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, service: ControlService):
+    def __init__(self, service: ControlService, link=None, context=None):
         self.service = service
+        self.link, self.context = link, context
         self.networks = tuple(ipaddress.ip_network(net) for net in service.control_settings.allowed_networks)
         bind = service.control_settings.bind
+        port = service.control_settings.port
+        if link:
+            bind, port = link["bind"], link["port"]
+            self.networks = (ipaddress.ip_network(link["source"]),)
         self.address_family = socket.AF_INET6 if ipaddress.ip_address(bind).version == 6 else socket.AF_INET
-        super().__init__((bind, service.control_settings.port), Handler)
+        super().__init__((bind, port), Handler)
 
     def get_request(self):
         client, addr = super().get_request()
         client.settimeout(5)
+        if self.context:
+            try:
+                if not any(ipaddress.ip_address(addr[0]) in net for net in self.networks):
+                    raise PermissionError("Control-Quelle gesperrt")
+                client = self.context.wrap_socket(client, server_side=True, do_handshake_on_connect=False)
+            except OSError:
+                client.close()
+                raise
         return client, addr
+
+    def handle_error(self, request, client_address):
+        # TLS negotiation failures and abandoned clients must not expose request data.
+        import sys
+        if not isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -202,21 +247,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def _body(self) -> object:
+    def _body(self, *, nested=False) -> object:
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
             raise ControlError("json_required")
         value = self.headers.get("Content-Length", "")
         if not re.fullmatch(r"[0-9]{1,10}", value):
             raise ControlError("invalid_request")
         length = int(value)
-        if length > LIMIT:
+        if length > (131072 if nested else LIMIT):
             raise ControlError("payload_too_large")
         try:
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError("Unvollständiger Auftrag")
             data = json.loads(body, object_pairs_hook=no_duplicates)
-            if not isinstance(data, dict) or any(isinstance(value, (dict, list)) for value in data.values()):
+            if not isinstance(data, dict) or (not nested and any(isinstance(value, (dict, list)) for value in data.values())):
                 raise ValueError("Routing-Auftrag darf nur skalare Felder enthalten")
             return data
         except (ValueError, RecursionError, OSError) as exc:
@@ -228,7 +273,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not any(ipaddress.ip_address(self.client_address[0]) in net for net in self.server.networks):
                 raise ControlError("forbidden_network")
+            if self.server.link and not self.path.startswith("/control/v2/"):
+                raise ControlError("not_found")
+            if self.path.startswith("/control/v2/"):
+                header = self.headers.get("Authorization", "")
+                link = self.server.link or getattr(service, "shared_link", None)
+                if link and self.client_address[0] == link["source"]:
+                    identity = service.links.find(service.config, header)
+                    if identity or self.path == "/control/v2/pair" or self.server.link:
+                        return dispatch(self, identity)
+                raise ControlError("unauthenticated" if link else "not_found")
             identity, clients = principal(service.control_settings.credentials_file, self.headers.get("Authorization", ""))
+            if (identity.startswith(IDENTITY) or identity in {"t2med-routing", "t2med-counters"}
+                    and (service.config.source.parent / "control-retired").exists()):
+                raise ControlError("client_forbidden")
             if self.path == PREFIX + "capabilities" and self.command == "GET":
                 self._json(200, service.capabilities())
                 return
@@ -238,9 +296,19 @@ class Handler(BaseHTTPRequestHandler):
                     state["ai_enabled"] = service.config.ai_integration.admission_enabled
                 self._json(200, state)
                 return
+            return self._routing(identity, clients, PREFIX)
+        except ControlError as error:
+            self._error(error, command_response)
+        except (OSError, ValueError, sqlite3.Error):
+            self._error(ControlError("state_unavailable"), command_response)
+
+    def _routing(self, identity, clients, prefix):
+        service = self.server.service
+        command_response = False
+        try:
             policy = service.config.routing_policy
             clients = policy.permitted_clients(clients)
-            if self.path == PREFIX + "routing/workplaces":
+            if self.path == prefix + "routing/workplaces":
                 if self.command != "GET":
                     raise ControlError("method_not_allowed")
                 self._json(200, {"schema_version": 1, "pbx_id": service.control_settings.pbx_id,
@@ -248,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "mode": "all" if clients is None else "selected",
                                  "client_ids": [] if clients is None else sorted(clients)})
                 return
-            path = PREFIX + "routing/requests"
+            path = prefix + "routing/requests"
             if self.path == path and self.command == "POST":
                 data = self._body()
                 command_response = True
@@ -265,13 +333,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = service.controller.result(identity, clients, self.path[len(path) + 1:])
                 self._json(200, {"request": result, "error": result["error"]})
                 return
-            if self.path in {path, PREFIX + "state", PREFIX + "capabilities"}:
+            if self.path in {path, prefix + "state", prefix + "capabilities"}:
                 raise ControlError("method_not_allowed")
             raise ControlError("not_found")
         except ControlError as error:
             self._error(error, command_response)
-        except (OSError, ValueError, sqlite3.Error):
-            self._error(ControlError("state_unavailable"), command_response)
 
     def _error(self, error: ControlError, command: bool) -> None:
         body = {"error": error.payload}
@@ -292,7 +358,7 @@ def read_ami(path: Path) -> AmiSettings:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    parser = argparse.ArgumentParser(description="Kienzlefon Steuerungsdienst v1")
+    parser = argparse.ArgumentParser(description="Kienzlefon Steuerungsdienst mit Control v2")
     parser.add_argument("--config", type=Path, default=Path("/etc/kienzlefon/kienzlefon.toml"))
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     args = parser.parse_args()
@@ -303,7 +369,9 @@ def main() -> None:
     plant = AsteriskPlant(read_ami(config.source.parent / "control-ami.json"))
     service = ControlService(config, Journal(args.state_dir), plant)
     stop = threading.Event()
-    with ControlServer(service) as server:
+    from .control_listener import Listeners
+    with ControlServer(service) as server, Listeners(service) as listeners:
+        listeners.start()
         worker = threading.Thread(target=service.run, args=(stop,), daemon=True, name="kienzlefon-control")
         worker.start()
         try:

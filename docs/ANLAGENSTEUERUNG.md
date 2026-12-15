@@ -1,5 +1,9 @@
 # Anlagensteuerung für Kienzlefon
 
+Für die aktuelle App-Telefonie mit T2med 1.8 gilt [Control v2 nach Nebenstellennummer](CONTROL-V2-3.2.md). Die folgenden Angaben beziehen sich auf frühere Schnittstellen und bestehende Anlagen.
+
+**Kienzlefon 3.0.2** · Nach der [automatischen Kopplung mit T2med](CONTROL-V2-KOPPLUNG.md) laufen Verzeichnis und Gespräche für SIP- und externe Telefone über [Control v2](TELEFONIE-3.0.md). Der Middleware-AMI-Zugang liefert dann ausschließlich Statistikereignisse. Rufgruppen und Live-Zähler bleiben bei Control v1.
+
 Die geschützte HTTP-Schnittstelle folgt dem [Telefonievertrag v1](telefonie-v1/README.md).
 Bei Installation, Update und Neukonfiguration fragt Kienzlefon nach der lokalen Rufgruppenverwaltung. Mit „Ja“ richtet der Installer den Steuerungsdienst auf Loopback, eine eigene lokale Identität und den AMI-Zugang ein. Für eine bestehende aktive Anbindung bleiben Listener, Identitäten und Freigaben erhalten. Der Installer prüft AMI, die Praxisqueue und die Erfassungsfunktionen vor der Umstellung.
 
@@ -30,7 +34,7 @@ als Ausgangswerte. Danach hat jede Gruppe eigene Standards. Im Admin-Menü
 und Entfernen pro Nebenstelle getrennt einstellbar. In Normal kann zusätzlich
 die vorhandene Rufstufe geändert werden.
 
-„Änderungen aus App und Middleware erlauben“ schaltet externe Aufträge ein. Vorgabe für neue und bestehende Anlagen ist „Alle Arbeitsplätze (Standard)“. „Nur ausgewählte Arbeitsplätze“ begrenzt Aufträge auf die eingetragenen Platz-IDs. Eine leere Auswahl sperrt jeden Platz. Für jeden Dienstzugang gelten zusätzlich seine bisherigen Einschränkungen. Der Admin sieht die gekoppelten Schaltzugänge unter der Auswahl. Der globale Schalter bleibt bei Erstinstallation aus.
+„Änderungen aus App und Middleware erlauben“ schaltet externe Aufträge ein. Der globale Schalter bleibt bei Erstinstallation aus. Die Schaltrechte der Installation werden unter **T2med · Control v2** verwaltet. Frühere Einschränkungen werden beim Update als `routing_allowlist` übernommen. Eine leere Freigabeliste sperrt sämtliche externen Schaltaufträge.
 
 Unter jeder Nebenstelle lässt sich der Gerätename dauerhaft ändern. Die optionalen Einträge in `[nebenstellennamen]` der Anlagen-TOML verwenden die Nummer als Schlüssel. Der Anlagenstatus liefert den Namen in `extensions[].label`. Ohne Eintrag verwendet Kienzlefon den bisherigen Rollennamen.
 
@@ -63,9 +67,7 @@ ausgeführt. Ungültige oder veraltete Live-Stände liefern unbekannte Zähler.
 
 **Kopplung bei Neuinstallation und Update.** Der Fon-Helfer `python -m kienzlefon.t2med_counters describe` meldet `routing_pairing_version: 1`. Der Middleware-Installer kann neben dem bisherigen `control.sha256` einen separaten `routing.sha256` (64 Hexzeichen, private Datei mit Modus 0600 im Installer-Arbeitsverzeichnis) an `plan` übergeben. Das zugehörige zufällige 64-stellige Hex-Token speichert die Middleware privat. Fon registriert den Hash mit `apply` und unterstützt `rollback`. Ein bereits vorhandener externer Schaltzugang wird über seinen bisherigen Schlüssel samt Einschränkungen weiterverwendet. Ohne Rufgruppenschlüssel richtet die Kopplung wie bisher nur den Lesezugang ein. Intern behält eine Liste in den Anlagen-Credentials ihre bisherige Bedeutung. Nur das neue lokale Dateiformat 2 kann für einen eigens delegierten Schaltzugang `allowed_clients: null` ausdrücken.
 
-**Folgearbeit T2med-Middleware.** Bei der Einrichtung und Reparatur den beschriebenen Schaltzugang koppeln. Mit dessen Token den Arbeitsplatzumfang, Schaltaufträge und deren Ergebnisse abrufen. In `src/HttpApi.php` und `src/TelephonyControl.php` den authentifizierten Praxis-App-Zugang und dessen Platzkennung auswerten. Im Modus „alle“ muss ein neuer App-Arbeitsplatz auch ohne separaten Eintrag im Click-to-Dial-Telefonverzeichnis schalten können. Ausdrücklich konfigurierte Zugriffsbeschränkungen bleiben wirksam. Bei älteren Gegenstellen nur bereits belegte Freigaben verwenden.
-
-**Folgearbeit Kienzlefon-App.** In `telepraxis-telephony.php` den angemeldeten Arbeitsplatz serverseitig der Praxis zuordnen und den wirksamen Umfang beim Bootstrap, beim Absenden und beim Ergebnisabruf berücksichtigen. Meldet der gekoppelte Schaltzugang beim Update von App und Middleware `mode=all` bei aktiver Freigabe, ist bei bisher unbefüllten Standardlisten keine Nachpflege je Arbeitsplatz nötig. Eine ausdrücklich gewählte Beschränkung, auch „nur ausgewählte“ mit leerer Liste, bleibt verbindlich. In `telepraxis-telephony.js` den Haken nur aktivieren, wenn der aktuelle Arbeitsplatz im wirksamen Umfang liegt und der frische Status die jeweilige Aktion erlaubt. Die Anzeige verwendet bereits `extensions[].label`. Bei Nummer 201, beiden Richtungsrechten für Normal und gesperrtem ROT kann jeder authentifizierte Platz eines unbeschränkten Praxiszugangs Normal schalten, solange die Gruppe besetzt bleibt.
+Für Control v2 sind die separaten Bedienerkennungen unter `/control/v2/routing/workplaces` abrufbar. Die Middleware prüft den angemeldeten Bediener unabhängig von der persönlichen Telefonwahl. Die Anlage prüft die Freigabe und den aktuellen Gruppenstand erneut vor der Ausführung.
 
 ## Abnahme
 

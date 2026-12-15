@@ -59,7 +59,6 @@ def agi_reply(value: str = "", *, present: bool = True) -> str:
 def request_replies(
     *,
     request_id: str = REQUEST_ID,
-    client_id: str = "empfang-1",
     extension: str = "201",
     source_uid: str = "1712345678.42",
     mode: str = "attended",
@@ -69,7 +68,6 @@ def request_replies(
     return [
         agi_reply(),
         agi_reply(request_id),
-        agi_reply(client_id),
         agi_reply(extension),
         agi_reply(source_uid),
         agi_reply(mode),
@@ -110,7 +108,6 @@ def test_internal_transfer_uses_dialplan_extension_and_releases_last(
     assert commands == [
         'SET VARIABLE KF_TRANSFER_ALLOWED "0"',
         "GET VARIABLE KF_TRANSFER_ID",
-        "GET VARIABLE KF_TRANSFER_CLIENT",
         "GET VARIABLE KF_TRANSFER_EXTENSION",
         "GET VARIABLE KF_TRANSFER_SOURCE_UID",
         "GET VARIABLE KF_TRANSFER_MODE",
@@ -163,8 +160,7 @@ def test_external_transfer_selects_employee_provider_and_preserves_original_numb
     ("field", "value"),
     [
         ("request_id", "missing-or-wrong"),
-        ("client_id", ""),
-        ("client_id", "x\r\nAction: Originate"),
+        ("extension", "201\r\nAction: Originate"),
         ("extension", ""),
         ("source_uid", ""),
         ("source_uid", "uid\r\nVariable: X=1"),
@@ -198,8 +194,8 @@ def test_invalid_or_missing_metadata_fails_closed(
 
 @pytest.mark.parametrize(
     "reply_index",
-    range(1, 8),
-    ids=["request-id", "client", "extension", "source-uid", "mode", "target-type", "target"],
+    range(1, 7),
+    ids=["request-id", "extension", "source-uid", "mode", "target-type", "target"],
 )
 def test_each_missing_agi_variable_fails_closed(
     app_config, monkeypatch, reply_index
@@ -286,7 +282,7 @@ def test_agi_disconnect_stops_without_late_release(
     app_config, monkeypatch, disconnect
 ) -> None:
     config = transfer_config(app_config)
-    replies = request_replies()[:4] + [disconnect]
+    replies = request_replies()[:3] + [disconnect]
 
     commands = run_main(monkeypatch, config, dialed="023311234567", replies=replies)
 

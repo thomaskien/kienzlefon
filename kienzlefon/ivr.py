@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import re
 from pathlib import Path
 
 from .agi import AgiChannel, AgiHangup
@@ -24,7 +25,7 @@ from .config import AppConfig, caller_id_or_none
 from .dialing import normalize_incoming_caller_id
 from .errors import record_system_error
 from .health import worker_is_healthy
-from .models import CallType, FieldName
+from .models import CallType, FieldName, SHORT_CALLBACKS
 from .spool import Spool, WorkingCall
 from .statistics import emit_agi_route
 
@@ -104,8 +105,7 @@ class IVR:
             self._prepare_caller_id()
             digit = self._opening_sequence() if include_opening else initial_digit
             if not self._worker_healthy():
-                self._play("whisper_failure")
-                self._goto_queue()
+                self._recording_unavailable()
                 return
             attempts = 0
             while attempts < self.config.ivr.attempts:
@@ -125,8 +125,7 @@ class IVR:
                 attempts += 1
 
             if self.config.phone_is_open():
-                self._play("no_selection_open")
-                self._goto_queue()
+                self._personal_contact(no_selection=True)
             else:
                 self._record_closed_fallback()
         except AgiHangup:
@@ -211,7 +210,7 @@ class IVR:
             self.channel.set_variable("KZF_IVR_AI_REQUESTED", "1")
             return True
         if digit == keys["praxis"] and self.config.phone_is_open():
-            self._goto_queue()
+            self._personal_contact()
             return True
         for action, call_type in DIRECT_CONCERNS.items():
             if digit == keys[action]:
@@ -233,11 +232,55 @@ class IVR:
             category, call_type = selection
             self._record_structured(call_type, category)
         elif self.config.phone_is_open():
-            self._play("no_selection_open")
-            self._goto_queue()
+            self._personal_contact(no_selection=True)
         else:
             self._record_closed_fallback()
         return True
+
+    def _personal_contact(self, *, no_selection=False):
+        if self.config.ivr.contact_mode == "callback":
+            self.run_callback("direct")
+            return
+        if no_selection and not self.config.ivr.callback_limit_enabled:
+            self._play("no_selection_open")
+        self._goto_queue()
+
+    def _recording_unavailable(self):
+        self.channel.set_variable("KZF_CALLBACK_BYPASS", "1")
+        try:
+            self._play("whisper_failure")
+        finally:
+            self._goto_queue()
+
+    def run_callback(self, reason: str) -> None:
+        prompt = "callback_" + reason
+        if prompt not in SHORT_CALLBACKS:
+            raise ValueError("Unbekannter Rückrufgrund")
+        try:
+            if not re.fullmatch(r"\+?[0-9]{2,32}", self.caller_id or ""):
+                self.caller_id = None
+            self.call = self._create_call_if_admitted(CallType.CALLBACK_FALLBACK, prompt)
+            if self.call is not None:
+                record = self.call.load()
+                record["_kienzlefon"]["ohne_nachricht"] = self.config.ivr.callback_without_message
+                self.call.save(record)
+                self._stat_route("callback")
+                if self.caller_id is None:
+                    self._record_field(FieldName.CALLBACK_NUMBER, "callback_number", "telefon.wav", long=False)
+                if not self.call.load()["_kienzlefon"]["errors"]:
+                    self._record_field(FieldName.REASON, prompt, "grund.wav", long=True)
+                if not self.call.load()["_kienzlefon"]["errors"]:
+                    self._finish_call("kurzrueckruf")
+                    return
+        except AgiHangup:
+            return
+        except Exception as exc:
+            LOGGER.exception("Kurze Rückrufaufnahme fehlgeschlagen")
+            if self.call is not None:
+                self.call.add_error("RECORDING_FAILED", "aufnahme", str(exc))
+        finally:
+            self._queue_partial_call()
+        self._recording_unavailable()
 
     def _select_other_concern(self) -> tuple[str, CallType] | None:
         keys = self.config.ivr_keys
@@ -255,8 +298,7 @@ class IVR:
         self._stat_route(CONCERN_ROUTES[call_type])
         self.call = self._create_call_if_admitted(call_type, category)
         if self.call is None:
-            self._play("whisper_failure")
-            self._goto_queue()
+            self._recording_unavailable()
             return
         self._play("recording_hint")
         self._record_person_details()
@@ -328,8 +370,7 @@ class IVR:
             "rueckruf_ohne_tastenauswahl",
         )
         if self.call is None:
-            self._play("whisper_failure")
-            self._goto_queue()
+            self._recording_unavailable()
             return
         captured = self._record_field(
             FieldName.REASON,
@@ -377,19 +418,16 @@ class IVR:
         if concern_id is not None:
             filename = f"{concern_id}-{filename}"
         audio_path = self.call.begin_audio(field, filename, index, concern_id=concern_id)
-        result = self.channel.record(
-            audio_path,
-            silence_seconds=(
-                self.config.recording.long_silence_seconds
-                if long
-                else self.config.recording.short_silence_seconds
-            ),
-            max_seconds=(
-                self.config.recording.long_max_seconds
-                if long
-                else self.config.recording.short_max_seconds
-            ),
-        )
+        recording = self.config.recording
+        try:
+            result = self.channel.record(
+                audio_path,
+                silence_seconds=recording.long_silence_seconds if long else recording.short_silence_seconds,
+                max_seconds=recording.long_max_seconds if long else recording.short_max_seconds,
+            )
+        except AgiHangup:
+            self.call.set_audio_record_status(filename, "HANGUP", audio_path.is_file() and audio_path.stat().st_size > 44)
+            raise
         self.call.set_audio_record_status(filename, result.status, result.present)
         if result.status == "ERROR":
             self.call.add_error(
@@ -409,7 +447,8 @@ class IVR:
             return
         try:
             record = self.call.load()
-            if not record["_kienzlefon"]["errors"] and not self.call.has_usable_audio():
+            if (not record["_kienzlefon"]["errors"] and not self.call.has_usable_audio()
+                    and not (self.caller_id and record["_kienzlefon"].get("ohne_nachricht"))):
                 call_id = self.call.call_id
                 self.spool.discard_empty_recording(self.call)
                 self.call = None

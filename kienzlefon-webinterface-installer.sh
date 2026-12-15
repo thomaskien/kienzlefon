@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installationshelfer fuer das in Kienzlefon integrierte Webinterface.
-# Kienzlefon-Version: 2.7
+# Kienzlefon-Version: 3.2.2
 # Changelog:
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
 # - 2.4.3: Separate Kokoro-Python-Laufzeit bei fehlendem Python 3.11/3.12 installieren.
@@ -32,7 +32,7 @@ installer_error() {
 }
 trap 'installer_error "$?" "$LINENO"' ERR
 
-VERSION="2.7"
+VERSION="3.2.2"
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CONFIG_FILE="/etc/kienzlefon/kienzlefon.toml"
 WEB_CONFIG="/etc/kienzlefon/webinterface.json"
@@ -128,6 +128,7 @@ PY
 )"
   fi
   local choice
+  printf 'Ohne Kennwort hat jeder mit Zugriff volle Administratorrechte und kann SIP-Passwörter anzeigen und T2med verbinden.\n'
   ask_yes_no choice "$prompt" "$default"
   if [[ "$choice" == y ]]; then PASSWORDLESS=true; fi
 }
@@ -202,7 +203,6 @@ choose_wireguard() {
     if [[ "$SERVER_MODE" != standalone ]]; then
       printf 'Der Betrieb ohne Kennwort ist nur in der Praxis zulässig. Der Dienst darf keinesfalls aus dem Internet erreichbar sein.\n'
     fi
-    printf 'Ohne Kennwort kann jeder mit Zugriff aus dem Praxisnetz die Telefonanlage verwalten.\n'
     ask_passwordless "Webinterface im Praxis-LAN ohne Kennwort betreiben?"
   fi
 }
@@ -378,7 +378,9 @@ EOF
 
 install_python_commands() {
   [[ -x "${VENV}/bin/pip" ]] || die "Kienzlefon-Virtualenv fehlt: ${VENV}"
-  "${VENV}/bin/pip" install --no-deps "$SOURCE_DIR"
+  if [[ "${1:-}" != --from-main-installer ]]; then
+    "${VENV}/bin/pip" install --no-deps "$SOURCE_DIR"
+  fi
   for command in kienzlefon-webadmin-worker kienzlefon-webadmin-export kienzlefon-webaufnahme; do
     [[ -x "${VENV}/bin/${command}" ]] || die "Installiertes Kommando fehlt: ${command}"
   done
@@ -406,8 +408,9 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/etc/kienzlefon /etc/asterisk /run/kienzlefon -/var/lib/kienzlefon/qwen3-tts -/var/lib/kienzlefon/control ${RUNTIME_DIR} ${PROMPTS_DIR} ${QUEUE_DIGITS_DIR} ${MASTERS_DIR} ${UPLOADS_DIR}
+# ip -j address show up benötigt Netlink zur Prüfung der gewählten Control-Bindung.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/etc/kienzlefon /etc/asterisk -/etc/kienzlefax-installer.env /run/kienzlefon -/var/lib/kienzlefon/qwen3-tts -/var/lib/kienzlefon/control ${RUNTIME_DIR} ${PROMPTS_DIR} ${QUEUE_DIGITS_DIR} ${MASTERS_DIR} ${UPLOADS_DIR}
 TimeoutStartSec=4h
 EOF
 
@@ -452,6 +455,7 @@ Description=Kienzlefon TOML-Aenderungen fuer das Webinterface beobachten
 
 [Path]
 PathChanged=${CONFIG_FILE}
+PathChanged=/etc/kienzlefax-installer.env
 PathChanged=/var/lib/kienzlefon/control/members-confirmed.json
 Unit=kienzlefon-webinterface-refresh.service
 
@@ -616,10 +620,10 @@ check_prerequisites() {
 }
 
 main() {
-  local confirmed="n"
+  local confirmed="n" origin=""
   while (( $# > 0 )); do
     case "$1" in
-      --from-main-installer) confirmed="y" ;;
+      --from-main-installer) confirmed="y"; origin="--from-main-installer" ;;
       -h|--help)
         printf 'Aufruf: %s [--from-main-installer]\n' "${0##*/}"
         return 0
@@ -650,7 +654,7 @@ main() {
   PORT="${selected_port:-$PORT}"
   [[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT >= 1024 && PORT <= 65535)) || die "Ungueltiger Port."
 
-  install_python_commands
+  install_python_commands "$origin"
   "${VENV}/bin/kienzlefon-migration" --config "$CONFIG_FILE" --template "$SOURCE_DIR/config/kienzlefon.toml.example"
   configure_password
   "${VENV}/bin/kienzlefon-config" --config "$CONFIG_FILE"
@@ -669,6 +673,12 @@ main() {
   systemctl daemon-reload
   if [[ "$ASTERISK_RESTART_REQUIRED" == "true" ]]; then
     printf 'Asterisk wird einmal neu gestartet, damit die neue Dateifreigabe wirksam ist.\n'
+    python3 -IB -c 'import sys; sys.path.insert(0,sys.argv[1]); from fon_modul import Anlage,Fehler
+try:
+    Anlage().idle()
+except Fehler as problem:
+    print(problem, file=sys.stderr)
+    sys.exit(problem.code)' "$SOURCE_DIR/scripts"
     systemctl restart asterisk
   fi
   systemctl enable --now kienzlefon-webinterface-worker.path kienzlefon-webinterface-refresh.path kienzlefon-webinterface-refresh.service

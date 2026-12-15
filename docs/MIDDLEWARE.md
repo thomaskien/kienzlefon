@@ -1,5 +1,11 @@
 # AMI-Middleware ab Kienzlefon 2.5.4
 
+Für die aktuelle App-Telefonie mit T2med 1.8 gilt [Control v2 nach Nebenstellennummer](CONTROL-V2-3.2.md). Die folgenden Angaben beziehen sich auf frühere Schnittstellen und bestehende Anlagen.
+
+**Kienzlefon 3.0.2** · Nach der [automatischen Kopplung mit T2med](CONTROL-V2-KOPPLUNG.md) laufen Verzeichnis und Gespräche für SIP- und externe Telefone über [Control v2](TELEFONIE-3.0.md). Der Middleware-AMI-Zugang liefert dann ausschließlich Statistikereignisse. Rufgruppen und Live-Zähler bleiben bei Control v1.
+
+Die folgenden Hinweise zur bisherigen AMI-Gesprächssteuerung betreffen Bestandsanlagen vor der Umstellung.
+
 [Telefonievertrag v1](telefonie-v1/README.md): verbindliche Umsetzungsgrundlage
 für Live-Zähler, Normal-/ROT-Steuerung und App-Zugriff. Die Anlagenseite gehört
 zu Kienzlefon 2.6.0. Einrichtung und Rechte beschreibt die [Anlagensteuerung](ANLAGENSTEUERUNG.md).
@@ -203,8 +209,7 @@ Arbeitsplaetze erhalten ausschliesslich dessen eingeschraenkte API.
 
 Die Middleware originiert zuerst `PJSIP/<freigegebene Nebenstelle>`, dann
 Context `kienzlefon-click-to-dial`, Exten Zielrufnummer, Priority 1, Async true
-und EarlyMedia false. `__KF_C2D_ID` ist eine UUID, `__KF_C2D_CLIENT` die validierte
-Arbeitsplatzkennung, `__KF_C2D_EXTENSION` die freigegebene Telefonnummer.
+und EarlyMedia false. `__KF_C2D_ID` ist eine UUID. `__KF_C2D_EXTENSION` enthält die freigegebene Nebenstellennummer.
 Ein vollstaendiges Originate-Beispiel steht in der Uebergabe.
 
 Nach Abheben kontrolliert Kienzlefon diese Werte sowie den tatsaechlichen

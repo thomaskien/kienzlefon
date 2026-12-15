@@ -5,7 +5,7 @@ import glob
 import re
 from pathlib import Path
 
-from .config import AppConfig
+from .config import AppConfig, validate_contact, CONTACT_FIELDS
 from .queue_dispatch import member_interface
 from .transfer_dialplan import _split_arguments
 from .transfer_features import _INCLUDE, _SECTION, _include_argument, _strip_comment
@@ -15,6 +15,103 @@ END = "; kienzlefon queue cycle end"
 MEMBER_BEGIN = "; kienzlefon queue member begin"
 MEMBER_END = "; kienzlefon queue member end"
 RULE_NAME = "kienzlefon-progressive"
+CONTACT_BEGIN = "; kienzlefon contact begin"
+CONTACT_END = "; kienzlefon contact end"
+
+
+def contact_enabled(ivr):
+    return ivr.contact_mode == "callback" or ivr.callback_limit_enabled or ivr.callback_timeout_enabled
+
+
+def contact_routes(ivr):
+    if not contact_enabled(ivr):
+        return ""
+    # B runs on the calling channel after admission. Never hold the lock while waiting.
+    return """
+[kzf-callback-unlock]
+exten => s,1,GotoIf($["${KZF_SLOT}"!="1"]?done)
+ same => n,Set(KZF_RELEASE=${UNLOCK(kzf_queue_slot)})
+ same => n,Set(KZF_SLOT=0)
+ same => n(done),Return()
+
+[kzf-callback]
+exten => direct,1,Goto(start,1)
+exten => full_queue,1,Goto(start,1)
+exten => timeout,1,Goto(start,1)
+exten => start,1,Set(KZF_CALLBACK_BYPASS=1)
+ same => n,Set(AGISIGHUP=no)
+ same => n,Set(AGIEXITONHANGUP=no)
+ same => n,Answer()
+ same => n,Set(KF_LIVE_STAGE=ivr)
+ same => n,AGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,/etc/kienzlefon/kienzlefon.toml,--phase,${KZF_REASON})
+ same => n,GotoIf($["${AGISTATUS}"="FAILURE" | "${AGISTATUS}"="NOTFOUND"]?kfx-phone-queue,s,1)
+ same => n,Hangup()
+"""
+
+
+def strip_contact(text):
+    return re.sub(r"(?ms)^" + CONTACT_BEGIN + r"\n.*?^" + CONTACT_END + r"\n", "", text)
+
+
+def prepare_contact(text, config, queues):
+    ivr = config.ivr
+    text = strip_contact(text)
+    if not contact_enabled(ivr):
+        return text
+    context = re.search(r"(?ms)^\[kfx-phone-queue\]\n(exten => s,1,[^\n]+\n)(.*?)(?=^\[|\Z)", text)
+    if not context or ivr.queue_context != "kfx-phone-queue,s,1":
+        raise ValueError("Für die Rückrufaufnahme wird der reguläre Praxiseingang benötigt")
+    if ivr.contact_mode == "queue" and ivr.callback_limit_enabled:
+        section = re.search(r"(?ms)^\[" + re.escape(ivr.queue_name) + r"\]\n(.*?)(?=^\[|\Z)", queues)
+        limits = re.findall(r"(?m)^\s*maxlen\s*=\s*(\d+)", section[1] if section else "")
+        limits += re.findall(r"\$\{KFX_QUEUE_WAITING\}\s*>=\s*(\d+)", context[2])
+        hard_limit = min((int(n) for n in limits if int(n)), default=None)
+        if not hard_limit:
+            raise ValueError("Technische Obergrenze der Praxiswarteschlange fehlt")
+        validate_contact({k: getattr(ivr, k) for k in CONTACT_FIELDS}, hard_limit)
+    lines = [CONTACT_BEGIN, " same => n,Set(KZF_WAIT=)", " same => n,Set(KZF_LIMIT=0)",
+             ' same => n,GotoIf($["${KZF_CALLBACK_BYPASS}"="1" | ("${QUEUE_PRIO}"!="" & "${QUEUE_PRIO}"!="0")]?kzf_regular)']
+    if ivr.contact_mode == "callback":
+        lines += [" same => n,Set(KZF_REASON=direct)", " same => n,Goto(kzf-callback,direct,1)"]
+    else:
+        if ivr.callback_limit_enabled:
+            lines += [" same => n,Set(KZF_REASON=full_queue)", f" same => n,Set(KZF_LIMIT={ivr.callback_limit})",
+                      f" same => n,GotoIf($[${{QUEUE_WAITING_COUNT({ivr.queue_name})}}>={ivr.callback_limit}]?kzf-callback,full_queue,1)"]
+        if ivr.callback_timeout_enabled:
+            lines += [f" same => n,Set(KZF_WAIT={ivr.callback_timeout})"]
+    lines += [" same => n(kzf_regular),NoOp(Kienzlefon Warteschlange)", CONTACT_END, ""]
+    return text[:context.end(1)] + "\n".join(lines) + text[context.end(1):]
+
+
+def contact_queue(args, ivr):
+    # Serialize the second count and actual Queue entry, including simultaneous callers.
+    before, after = [], []
+    if ivr.contact_mode == "queue" and ivr.callback_limit_enabled:
+        if len(args) < 2:
+            args.append("")
+        if "B(" in args[1]:
+            raise ValueError("Die Praxiswarteschlange hat bereits einen B-Hook")
+        args[1] += "B(kzf-callback-unlock^s^1)"
+        before += [
+            " same => n,GotoIf($[${KZF_LIMIT}=0]?kzf_enter)",
+            " same => n,Set(KZF_SLOT=${LOCK(kzf_queue_slot)})",
+            ' same => n,GotoIf($["${KZF_SLOT}"!="1"]?kzf-callback,full_queue,1)',
+            f" same => n,GotoIf($[${{QUEUE_WAITING_COUNT({ivr.queue_name})}}<${{KZF_LIMIT}}]?kzf_enter)",
+            " same => n,Gosub(kzf-callback-unlock,s,1)",
+            " same => n,Goto(kzf-callback,full_queue,1)",
+            " same => n(kzf_enter),NoOp(Kienzlefon Queue)",
+        ]
+        after += [" same => n,Gosub(kzf-callback-unlock,s,1)",
+                  ' same => n,GotoIf($[${KZF_LIMIT}>0 & "${QUEUESTATUS}"="FULL"]?kzf-callback,full_queue,1)']
+    if ivr.contact_mode == "queue" and ivr.callback_timeout_enabled:
+        args.extend([""] * (5 - len(args)))
+        if args[4]:
+            raise ValueError("Die Praxiswarteschlange hat bereits eine eigene Zeitgrenze")
+        args[4] = "${KZF_WAIT}"
+        after += [' same => n,GotoIf($["${KZF_WAIT}"="" | "${QUEUESTATUS}"!="TIMEOUT"]?kzf_done)',
+                  " same => n,Set(KZF_REASON=timeout)", " same => n,Goto(kzf-callback,timeout,1)",
+                  " same => n(kzf_done),NoOp(Kienzlefon Queue beendet)"]
+    return before, after
 
 
 def validate_rules_include(etc: Path, planned: dict[str, str]) -> None:
@@ -104,7 +201,10 @@ def practice_timing(path: Path, queue: str) -> tuple[int, int]:
 def decorate_entries(text: str, config: AppConfig, timing: tuple[int, int] = (19, 1)) -> str:
     text = unwrap(text)
     output = []
+    context = ""
     for line in text.splitlines():
+        if line.startswith("["):
+            context = line.strip()
         match = re.fullmatch(
             r"(\s*(?:exten\s*=>\s*[^,]+,[^,]+,|same\s*=>\s*[^,]+,))"
             r"Queue\((.*)\)(\s*(?:;.*)?)", line,
@@ -123,9 +223,11 @@ def decorate_entries(text: str, config: AppConfig, timing: tuple[int, int] = (19
         if config.control_api.enabled:
             output.append(prefix + "Gosub(kienzlefon-control-ready,s,1)")
             prefix = " same => n,"
+        before, after = (contact_queue(args, config.ivr) if context == "[kfx-phone-queue]"
+                         and queue == config.ivr.queue_name else ([], []))
         output.extend((prefix + "AGI(/opt/kienzlefon/venv/bin/kienzlefon-queue-dispatch,"
                        f"enter,--config,/etc/kienzlefon/kienzlefon.toml,--queue,{queue},"
-                       f"--ring,{ring},--retry,{retry})", f" same => n,Queue({match[2]}){match[3]}", END))
+                       f"--ring,{ring},--retry,{retry})", *before, f" same => n,Queue({','.join(args)}){match[3]}", *after, END))
     return "\n".join(output) + ("\n" if text.endswith("\n") else "")
 
 
@@ -165,5 +267,18 @@ def decorate_members(text: str, config: AppConfig) -> str:
         seen.add(extension)
     if seen != allowed:
         raise ValueError("Praxisqueue hat nicht alle konfigurierten Telefon-Mitglieder")
+    if config.directory and not config.control_api.enabled:
+        from .telephony_policy import policy_for
+        from .telephony_ami import state_interface
+        policy = policy_for(config)
+        for index, row in enumerate(output):
+            if row.startswith("member => "):
+                output[index] = "; Mitgliedschaft laut Telefonieverzeichnis"
+        # Put the current defaults in one existing reversible marker.
+        entries = [f"member => {member_interface(ext)},{policy.members[ext]['normal'].penalty},"
+                   f"Telefon {ext},{state_interface(config, ext)},no"
+                   for ext in sorted(policy.defaults()["normal"])]
+        insert_at = output.index(MEMBER_END)
+        output[insert_at:insert_at] = entries
     body = "\n".join(output) + "\n"
     return text[:section.start("body")] + body + text[section.end("body"):]

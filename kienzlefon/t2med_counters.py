@@ -109,7 +109,7 @@ def plan(source, work):
         else:
             writers = {key for key, (_, clients) in identities.items() if key != "admin-lokal" and clients != set()}
             if writers or "t2med-routing" in identities:
-                raise SetupError("Bestehenden Rufgruppen-Schaltzugang samt Arbeitsplatzbeschränkung weiterverwenden.")
+                raise SetupError("Bestehenden Rufgruppen-Schaltzugang samt Rechtebeschränkung weiterverwenden.")
             identities["t2med-routing"] = routing_digest, None
             new_routing = True
     if existing is None or new_routing:
