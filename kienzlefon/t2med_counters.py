@@ -87,32 +87,12 @@ def plan(source, work):
     old = private_read(path, 65536).decode()
     identities = credentials(path)
     identity = "t2med-counters"
-    existing = next((key for key, (value, _) in identities.items() if value == digest), None)
-    if existing is None:
+    if (work / "routing.sha256").exists():
+        raise SetupError("Rufgruppen werden über die gekoppelte Control-v2-Installation geschaltet.")
+    if digest not in identities.values():
         if identity in identities:
             raise SetupError("Vorhandener Fon-Dienstschlüssel für t2med-counters weicht vom Middleware-Schlüssel ab.")
-        identities[identity] = digest, set()
-    elif identities[existing][1] != set() and not data["already_enabled"]:
-        raise SetupError("Der vorhandene Control-Schlüssel besitzt Schaltrechte. Für die Erstaktivierung ist ein eigener Leseschlüssel erforderlich.")
-
-    # An older middleware supplies only the counters digest. Never promote that key.
-    routing_file = work / "routing.sha256"
-    new_routing = False
-    if routing_file.exists():
-        routing_digest = private_read(routing_file, 128).decode("ascii").strip()
-        if not re.fullmatch("[0-9a-f]{64}", routing_digest):
-            raise SetupError("Ungültiger Fingerabdruck für den Rufgruppenzugang.")
-        paired = next((key for key, (value, _) in identities.items() if value == routing_digest), None)
-        if paired is not None:
-            if paired == "admin-lokal" or identities[paired][1] == set():
-                raise SetupError("Für Rufgruppen wird ein eigener Praxiszugang oder ein bestehender Schaltzugang benötigt.")
-        else:
-            writers = {key for key, (_, clients) in identities.items() if key != "admin-lokal" and clients != set()}
-            if writers or "t2med-routing" in identities:
-                raise SetupError("Bestehenden Rufgruppen-Schaltzugang samt Rechtebeschränkung weiterverwenden.")
-            identities["t2med-routing"] = routing_digest, None
-            new_routing = True
-    if existing is None or new_routing:
+        identities[identity] = digest
         updated = encode_credentials(identities)
         if len(updated.encode()) > 65536:
             raise SetupError("Fon-Control-Identitätsdatei ist voll.")
@@ -180,7 +160,7 @@ def main():
     if not control.enabled:
         raise SetupError("Fon-Control ist deaktiviert. Fon-Installer mit --kombi --mit-t2med ausführen.")
     host = f"[{control.bind}]" if ":" in control.bind else control.bind
-    print(json.dumps({"pbx_id": pbx_id, "base_url": f"http://{host}:{control.port}", "routing_pairing_version": 1,
+    print(json.dumps({"pbx_id": pbx_id, "base_url": f"http://{host}:{control.port}",
                       "already_enabled": mw.get("telephony_control", {}).get("enabled", False)}))
 
 

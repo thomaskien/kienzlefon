@@ -31,6 +31,22 @@ Das lokale AGI `kienzlefon-agi` liest die zentrale TOML-Datei und steuert den
 freigegebenen IVR-Ablauf. Fachliche Kategorien entstehen ausschliesslich aus
 der Tastenauswahl.
 
+Für die Anruferaufnahme setzt der Dialplan [`EAGI_AUDIO_FORMAT=slin16`](https://github.com/asterisk/asterisk/blob/20/res/res_agi.c#L4579-L4595). Das
+Sprachmenü und der Kurzrückruf lesen den Audiokanal von EAGI auf Dateideskriptor 3
+und speichern die empfangenen PCM-Daten direkt als Mono-WAV mit 16 kHz und
+16 Bit. Die Endung `.wav` bleibt für die Übergabe an die Praxis-App erhalten.
+Während der Ansagen verwirft Kienzlefon die eingehenden Audiodaten.
+
+Die Stilleerkennung von [Asterisk Record](https://github.com/asterisk/asterisk/blob/20/apps/app_record.c#L444-L459)
+schaltet den Lesekanal auf 8 kHz. Deshalb prüft Kienzlefon die Stille im
+16-kHz-Signal selbst. Es verwendet den Asterisk-Standardwert 256 für den
+mittleren absoluten Samplewert und die Zeiten aus `[aufnahme]`. Individuelle
+Schwellen aus `dsp.conf` gelten nur für die Asterisk-eigene Erkennung.
+
+Der Commander erhält diese WAV-Dateien unverändert. Für noch ausstehende
+8-kHz-Aufnahmen erzeugt der Worker mit FFmpeg eine 16-kHz-Kopie im
+Arbeitsspeicher. Lokales Whisper und die Audioübergabe nutzen immer das Original.
+
 `kienzlefon-worker` ist ein einzelner, dauerhaft laufender systemd-Dienst. Er
 laedt ueber `faster-whisper` und CTranslate2 jede unterschiedliche, in TOML
 konfigurierte Modellvariante genau einmal in den Arbeitsspeicher und haelt sie

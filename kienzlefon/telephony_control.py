@@ -17,7 +17,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from .config import AppConfig
-from .telephony_policy import CLIENT, ROUTES, RoutingPolicy, managed_phones, policy_for
+from .telephony_policy import ROUTES, RoutingPolicy, managed_phones, policy_for
 
 MAX_AGE_MS = 10000
 RETENTION = 604800
@@ -25,14 +25,15 @@ ACTIVE = {"accepted", "applying", "unknown"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 EXTENSION = re.compile(r"[0-9]{1,12}")
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)")
-COMMAND_KEYS = {"request_id", "client_id", "extension", "route", "member", "expected_revision", "pbx_epoch", "expires_at"}
+COMMAND_KEYS = {"request_id", "extension", "route", "member", "expected_revision", "pbx_epoch", "expires_at"}
 MESSAGES = {
     "call_conflict": (409, "Gespräch oder Nebenstelle inzwischen geändert."),
     "unknown_call": (404, "Gespräch nicht gefunden."),
     "invalid_target": (400, "Unzulässiges Rufziel."),
     "extension_busy": (409, "Die Nebenstelle ist bereits belegt."),
     "invalid_cursor": (409, "Aktuellen Gesprächsstand abrufen."),
-    "invalid_request": (400, "Ungültiger Auftrag."), "unknown_client": (400, "Unbekannte Schaltkennung."),
+    "invalid_request": (400, "Ungültiger Auftrag."),
+    "routing_forbidden": (403, "Rufgruppen für diese Installation gesperrt."),
     "unknown_extension": (400, "Unbekannte Nebenstelle."), "unknown_route": (400, "Unbekannte Rufgruppe."),
     "unauthenticated": (401, "Anmeldung fehlgeschlagen."), "forbidden_network": (403, "Zugriff aus diesem Netz gesperrt."),
     "client_forbidden": (403, "Zugriff nicht freigegeben."), "global_disabled": (403, "Fernsteuerung ist deaktiviert."),
@@ -62,7 +63,7 @@ def expires(value: str) -> float:
 def parse_command(value: object) -> dict:
     if not isinstance(value, dict) or set(value) != COMMAND_KEYS or type(value["member"]) is not bool:
         raise ControlError("invalid_request")
-    for key, pattern in (("request_id", UUID), ("client_id", CLIENT), ("extension", EXTENSION),
+    for key, pattern in (("request_id", UUID), ("extension", EXTENSION),
                          ("pbx_epoch", UUID), ("expires_at", TIME)):
         if not isinstance(value[key], str) or not pattern.fullmatch(value[key]):
             raise ControlError("invalid_request")
@@ -222,7 +223,7 @@ def _target(state: dict, command: dict) -> dict[str, list[str]]:
     return desired
 
 
-def permission(policy: RoutingPolicy, state: dict, route: str, extension: str, member: bool) -> str | None:
+def permission(policy: RoutingPolicy, state: dict | None, route: str, extension: str, member: bool) -> str | None:
     if not policy.remote_enabled:
         return "global_disabled"
     config = policy.members[extension][route]
@@ -230,7 +231,7 @@ def permission(policy: RoutingPolicy, state: dict, route: str, extension: str, m
         return "not_eligible"
     if not (config.can_enable if member else config.can_disable):
         return "admin_locked"
-    if not member and state["members"][route] == [extension]:
+    if not member and state is not None and state["members"][route] == [extension]:
         return "last_member"
     return None
 
@@ -263,7 +264,7 @@ class Confirmed:
 
 class Controller:
     def __init__(self, journal: Journal, plant: Plant,
-                 permits_request: Callable[[AppConfig, str, str], bool] | None = None):
+                 permits_request: Callable[[AppConfig, str], bool] | None = None):
         self.journal = journal
         self.plant = plant
         self.permits_request = permits_request
@@ -294,19 +295,29 @@ class Controller:
             raise fail("invalid_request")
         if _revision(state) != command["expected_revision"]:
             raise fail("revision_conflict")
-        if not policy.permitted_clients({command["client_id"]}):
-            raise fail("client_forbidden")
         if command["extension"] not in policy.members:
             raise fail("unknown_extension")
         reason = permission(policy, state, command["route"], command["extension"], command["member"])
         if reason:
             raise fail(reason)
 
-    def submit(self, principal: str, clients: set[str] | None, command: dict) -> dict:
+    def _authorize(self, config: AppConfig, principal: str, command: dict) -> RoutingPolicy:
+        # The current service grant and direction matter even for duplicate and result reads.
+        # Last-member protection, epoch and revision only constrain actual changes.
+        if "client_id" in command or (self.permits_request and not self.permits_request(config, principal)):
+            raise ControlError("routing_forbidden")
+        policy = policy_for(config)
+        if command["extension"] not in policy.members:
+            raise ControlError("unknown_extension")
+        reason = permission(policy, None, command["route"], command["extension"], command["member"])
+        if reason:
+            raise ControlError(reason)
+        return policy
+
+    def submit(self, config: AppConfig, principal: str, command: dict) -> dict:
         identifier = command["request_id"]
-        if clients is not None and command["client_id"] not in clients:
-            raise ControlError("client_forbidden")
         with self.submission:
+            policy = self._authorize(config, principal, command)
             previous = self.journal.request(principal, identifier)
             if previous:
                 original, result = previous
@@ -318,15 +329,18 @@ class Controller:
             if not snapshot:
                 raise ControlError("state_unavailable")
             state = snapshot.state
-            self._decision(state, RoutingPolicy.parse(state["policy"]), command)
+            if policy.export() != state["policy"]:
+                raise ControlError("state_unavailable")
+            self._decision(state, policy, command)
             accepted = _record(command, "accepted")
             self.journal.append(principal, command, accepted)
             return accepted
 
-    def result(self, principal: str, clients: set[str] | None, identifier: str) -> dict:
+    def result(self, config: AppConfig, principal: str, identifier: str) -> dict:
         previous = self.journal.request(principal, identifier)
-        if previous is None or (clients is not None and previous[0]["client_id"] not in clients):
+        if previous is None or "client_id" in previous[0]:
             raise ControlError("request_not_found")
+        self._authorize(config, principal, previous[0])
         return previous[1]
 
     def _confirm(self, config: AppConfig, state: dict, desired: dict[str, dict[str, int]],
@@ -443,8 +457,7 @@ class Controller:
             self.journal.update(principal, request)
 
         try:
-            if self.permits_request and not self.permits_request(config, principal, pending["client_id"]):
-                raise ControlError("client_forbidden", state["epoch"], _revision(state))
+            self._authorize(config, principal, pending)
             self._decision(state, policy, pending)
         except ControlError as error:
             update(_record(pending, "expired" if error.code == "request_expired" else "rejected", error=error.payload))
@@ -461,6 +474,7 @@ class Controller:
             if actual.members != _members(policy, state["members"]) or self.plant.process_key() != state["process"]:
                 update(_record(applying, "rejected", error=ControlError("state_unknown", state["epoch"]).payload))
                 return
+            self._authorize(config, principal, pending)
             self._decision(state, policy, pending)
             inventory = self._confirm(config, state, _members(policy, target), actual)
         except ControlError as error:
@@ -480,7 +494,9 @@ class Controller:
         now = time.monotonic()
         confirmed = self._available(now)
         state = confirmed.state if confirmed and confirmed.state["epoch"] == epoch else None
-        policy = RoutingPolicy.parse(state["policy"]) if state else policy_for(config)
+        policy = policy_for(config)
+        if state and state["policy"] != policy.export():
+            state = None
         digit = config.ivr_keys["rot"]
         reason = "source_disconnected" if not self.plant.connected else "state_unknown"
         last = self.snapshot

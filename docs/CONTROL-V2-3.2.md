@@ -1,6 +1,6 @@
-# Kienzlefon 3.2.2 · Telefonwahl nach Nebenstellennummer
+# Kienzlefon 3.2.3 · Telefonwahl nach Nebenstellennummer
 
-Ergänzung zum [Vertrag 3.1](CONTROL-V2-3.1.md). Transport, TLS-Pin, PBX-Identität, Diensttoken, Anlagenstatus, Statistik und Rufgruppen bleiben erhalten. Alle Pfade unten beginnen mit `/control/v2`. Die App spricht nur mit der Middleware. Die App-Zuordnung für GDT bleibt davon unabhängig.
+Ergänzung zum [Vertrag 3.1](CONTROL-V2-3.1.md). Transport, TLS-Pin, PBX-Identität, Diensttoken, Anlagenstatus und Statistik bleiben erhalten. Ab 3.2.3 gilt für die [Rufgruppenschaltung](ANLAGENSTEUERUNG.md) das Recht der gekoppelten Installation. Alle Pfade unten beginnen mit `/control/v2`. Die App spricht nur mit der Middleware. Die App-Zuordnung für GDT bleibt davon unabhängig.
 
 ## Änderungen in 3.2.1
 
@@ -9,7 +9,7 @@ Die App-Telefonie verwendet ausschließlich `extension`. Der Dienst lehnt Telefo
 ### Reihenfolge für Bestandsanlagen
 
 - **Freie Telefonwahl bereits aktiv**. Dienstzugang und Schlüssel bleiben erhalten. Die Kopplung muss nicht wiederholt werden.
-- **Control v2 mit alten Telefonzuordnungen**. Mit den bisherigen Versionen Fon 3.2 und T2med 1.8 möglichst vor dem Update auf die freie Telefonwahl wechseln. Liefert Fon noch Telefonrechte in `clients`, zuerst Fon aktualisieren. Die bereinigte Middleware akzeptiert dort ausschließlich Rufgruppenrechte. Den bestehenden Dienst anschließend wie unten beschrieben prüfen und die Umstellung bestätigen. Bis dahin bleibt die App-Telefonie gesperrt. Der Wert `legacy` in `phone_access.mode` kennzeichnet nur den ausstehenden Wechsel.
+- **Control v2 mit alten Telefonzuordnungen**. Mit den bisherigen Versionen Fon 3.2 und T2med 1.8 möglichst vor dem Update auf die freie Telefonwahl wechseln. Liefert Fon noch Telefonrechte in `clients`, zuerst Fon aktualisieren. Den bestehenden Dienst anschließend wie unten beschrieben prüfen und die Umstellung bestätigen. Bis dahin bleibt die App-Telefonie gesperrt. Der Wert `legacy` in `phone_access.mode` kennzeichnet nur den ausstehenden Wechsel.
 - **Nur Socket oder AMI vorhanden**. Einen neuen Control-v2-Zugang über den Einmalcode einrichten. Eine GDT-Zuordnung ersetzt die Kopplung nicht.
 
 ## Neue Kopplung
@@ -22,11 +22,7 @@ Für die App-Telefonie bei `POST /pair` den Verzeichnismodus wählen.
 {"code":"…","token_sha256":"…","phone_access":{"mode":"directory"}}
 ```
 
-`clients` ist optional und dient ausschließlich separaten Rufgruppenrechten. Die Middleware verwendet dafür weiterhin `GET /routing/workplaces` und `/routing/requests`. Die Kennung bezieht sich nur auf den autorisierten Bediener. Das Feld `extension` der Berechtigung bleibt leer. Im Schaltauftrag bezeichnet `extension` das zu ändernde Gruppenmitglied. Beispiel für eine zusätzliche Routing-Identität im Auftrag.
-
-```json
-{"clients":[{"client_id":"empfang","extension":"","permissions":["routing"]}]}
-```
+Für die Rufgruppen ist das Dienstrecht `routing` maßgeblich. Eine Arbeitsplatzliste wird weder übertragen noch abgeglichen. Die leeren Antwortfelder `clients` und `pending` ermöglichen den Übergang von T2med 1.8.1.
 
 `GET /connection` und die Kopplungsantwort enthalten die bekannten Felder inklusive `installation_id`, `revision`, `pbx_epoch`, `available`, `permissions`, `clients` und `pending`. Der neue Bereich sieht im aktiven Betrieb beispielsweise so aus.
 
@@ -34,7 +30,7 @@ Für die App-Telefonie bei `POST /pair` den Verzeichnismodus wählen.
 {"phone_access":{"mode":"directory","permissions":["dial","read","transfer"]}}
 ```
 
-Nur die effektiven Rechte unter `phone_access.permissions` für die Telefonsteuerung verwenden. Ohne `directory`, `read` oder ohne administrative Freigabe bleiben diese Rechte leer. Der globale Wahlschalter einer parallelen Altanbindung bleibt wirksam. Die Warteschlangenrechte richten sich weiterhin nach `routing`, dem autorisierten Bediener und der Fon-Richtlinie. Ein Wechsel des eigenen Telefons ändert sie nicht. `POST /connection` mit `revision` und `clients` kann im Verzeichnismodus nur die separaten Routing-Identitäten abgleichen. Erweiterungen erfordern weiterhin administrative Freigabe.
+Nur die effektiven Rechte unter `phone_access.permissions` für die Telefonsteuerung verwenden. Ohne `directory`, `read` oder ohne administrative Freigabe bleiben diese Rechte leer. Der globale Wahlschalter einer parallelen Altanbindung bleibt wirksam. Die Rufgruppenrechte sind unabhängig vom gewählten Telefon. Die Anlage lehnt eine Listenänderung per `POST /connection` ab.
 
 ## Geprüfter Wechsel eines vorhandenen Dienstzugangs
 
@@ -46,7 +42,7 @@ Nur die effektiven Rechte unter `phone_access.permissions` für die Telefonsteue
    {"revision":"…","phone_access":{"mode":"directory"}}
    ```
    
-   Danach `GET /connection` erneut prüfen, auch bei Antwortverlust. Fon ignoriert bisherige Telefonbindungen bereits beim Einlesen. Schon freigegebene Rufgruppenkennungen bleiben nur mit ihrem Routingrecht erhalten. Kein automatischer Rückfall. Bisherige AMI-Zugänge nach bestätigter Übernahme separat stilllegen. Zur Stilllegungsprüfung genügt im Verzeichnismodus ein erfolgreicher regulärer Telefonstatus zusätzlich zu den bisherigen Verbindungs-, Verzeichnis-, Belegungs-, Live- und Statistikprüfungen.
+   Danach `GET /connection` erneut prüfen, auch bei Antwortverlust. Fon ignoriert bisherige Telefonbindungen bereits beim Einlesen. Kein automatischer Rückfall. Bisherige AMI-Zugänge nach bestätigter Übernahme separat stilllegen. Zur Stilllegungsprüfung genügt im Verzeichnismodus ein erfolgreicher regulärer Telefonstatus zusätzlich zu den bisherigen Verbindungs-, Verzeichnis-, Belegungs-, Live- und Statistikprüfungen.
 
 ## Verzeichnis und persönliche Auswahl
 

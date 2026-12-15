@@ -23,12 +23,13 @@ from .control_link import IDENTITY, Links, dispatch
 from .control_statistics import Statistics
 from .config import AppConfig, ConfigError, load_config
 from .telephony_ami import AmiSettings, AsteriskPlant
-from .telephony_control import CLIENT, MAX_AGE_MS, RETENTION, UUID, ControlError, Controller, Journal, SourceError, parse_command, stamp
+from .telephony_control import MAX_AGE_MS, RETENTION, UUID, ControlError, Controller, Journal, SourceError, parse_command, stamp
 from .telephony_live import LiveMonitor
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/control/v1/"
 LIMIT = 8192
+SERVICE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 HEX_TOKEN = re.compile(r"[0-9a-f]{64}")
 STATE_DIR = Path("/var/lib/kienzlefon/control")
 
@@ -52,7 +53,8 @@ def no_duplicates(pairs):
     return result
 
 
-def credentials(path: Path) -> dict[str, tuple[str, set[str] | None]]:
+def credentials(path: Path) -> dict[str, str]:
+    """Legacy credentials authorize read-only access. Discard old scopes on import."""
     data = json.loads(private_read(path, 65536), object_pairs_hook=no_duplicates)
     if not isinstance(data, dict) or set(data) != {"schema_version", "identities"} or type(data["schema_version"]) is not int or data["schema_version"] not in (1, 2):
         raise ValueError("Ungültiges Control-Credentials-Schema")
@@ -64,45 +66,38 @@ def credentials(path: Path) -> dict[str, tuple[str, set[str] | None]]:
         if not isinstance(item, dict) or set(item) != {"id", "token_sha256", "allowed_clients"}:
             raise ValueError("Ungültige Control-Identität")
         identifier, digest, clients = item["id"], item["token_sha256"], item["allowed_clients"]
-        if (not isinstance(identifier, str) or not CLIENT.fullmatch(identifier) or identifier in identities
+        if (not isinstance(identifier, str) or not SERVICE_ID.fullmatch(identifier) or identifier in identities
                 or not isinstance(digest, str) or not HEX_TOKEN.fullmatch(digest) or digest in hashes
                 or (clients is None and (data["schema_version"] != 2 or identifier == "t2med-counters"))
                 or (clients is not None and (not isinstance(clients, list)
-                    or any(not isinstance(client, str) or not CLIENT.fullmatch(client) for client in clients)
+                    or any(not isinstance(client, str) or not SERVICE_ID.fullmatch(client) for client in clients)
                     or len(set(clients)) != len(clients)))):
             raise ValueError("Ungültige oder doppelte Control-Identität")
-        identities[identifier] = digest, None if clients is None else set(clients)
+        identities[identifier] = digest
         hashes.add(digest)
     return identities
 
 
-def encode_credentials(identities: dict[str, tuple[str, set[str] | None]]) -> str:
-    version = 2 if any(clients is None for _, clients in identities.values()) else 1
-    return json.dumps({"schema_version": version, "identities": [
-        {"id": key, "token_sha256": digest, "allowed_clients": None if clients is None else sorted(clients)}
-        for key, (digest, clients) in identities.items()
+def encode_credentials(identities: dict[str, str]) -> str:
+    # Preserve the read-only v1 file format for old counter readers.
+    return json.dumps({"schema_version": 1, "identities": [
+        {"id": key, "token_sha256": digest, "allowed_clients": []}
+        for key, digest in identities.items()
     ]}, indent=2) + "\n"
 
 
-def principal(path: Path, header: str) -> tuple[str, set[str] | None]:
+def principal(path: Path, header: str) -> str:
     prefix = "Bearer "
     if not header.startswith(prefix) or not HEX_TOKEN.fullmatch(header[len(prefix):]):
         raise ControlError("unauthenticated")
     digest = hashlib.sha256(header[len(prefix):].encode("ascii")).hexdigest()
     matched = None
-    for identifier, (expected, clients) in credentials(path).items():
+    for identifier, expected in credentials(path).items():
         if hmac.compare_digest(digest, expected):
-            matched = identifier, clients
+            matched = identifier
     if matched is None:
         raise ControlError("unauthenticated")
     return matched
-
-
-def permits_queued_request(config: AppConfig, identity: str, client: str) -> bool:
-    if identity in {"t2med-counters", "t2med-routing"} and (config.source.parent / "control-retired").exists():
-        return False
-    entry = credentials(config.control_api.credentials_file).get(identity)
-    return entry is not None and (entry[1] is None or client in entry[1])
 
 
 class ControlService:
@@ -116,11 +111,9 @@ class ControlService:
         self.statistics = Statistics(journal, config.control_api.pbx_id)
         self.shared_link = None
 
-        def permitted(cfg, identity, client):
-            if identity.startswith(IDENTITY):
-                return self.links.permits(cfg, identity[len(IDENTITY):], client)
-            return permits_queued_request(cfg, identity, client)
-        self.controller = Controller(journal, plant, permitted)
+        self.config_bytes = self.source.read_bytes()
+        self.links.migrate(config)
+        self.controller = Controller(journal, plant, self._permits_routing)
         self.live = LiveMonitor(plant)
         self.epoch: str | None = None
         from .call_control import Calls
@@ -137,9 +130,28 @@ class ControlService:
             self.live.snapshot = None
             raise ValueError("Control-Konfiguration wurde geändert, Dienst neu starten")
         self.config = config
+        self.config_bytes = before
         if self.calls:
             self.calls.config_bytes = before
         return config
+
+    def _permits_routing(self, cfg, identity):
+        if cfg is not self.config or cfg.source.read_bytes() != self.config_bytes:
+            raise ControlError("state_unavailable")
+        return self.links.permits(cfg, identity)
+
+    def routing_access(self, key: str, granted: bool) -> dict:
+        cfg, epoch = self.config, self.epoch
+        if cfg.source.read_bytes() != self.config_bytes:
+            raise ControlError("state_unavailable")
+        routing, rows = self.controller.view(cfg, epoch)
+        enabled = routing["enabled"]
+        reason = "routing_forbidden" if not granted else "global_disabled" if not enabled else routing["reason_code"]
+        return dict(schema_version=2, scope="installation", installation_id=key,
+                    pbx_id=cfg.control_api.pbx_id, pbx_epoch=epoch, generated_at=stamp(),
+                    granted=granted, remote_enabled=enabled, migration_required=False, reason_code=reason,
+                    routing_control=routing,
+                    extensions=[{"id": row["id"], "routing": row["routing"]} for row in rows] if granted else [])
 
     def poll(self) -> None:
         self.plant.connect()
@@ -269,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self) -> None:
         service = self.server.service
-        command_response = False
+        command_response = self.path.startswith("/control/v2/routing/requests")
         try:
             if not any(ipaddress.ip_address(self.client_address[0]) in net for net in self.server.networks):
                 raise ControlError("forbidden_network")
@@ -283,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                     if identity or self.path == "/control/v2/pair" or self.server.link:
                         return dispatch(self, identity)
                 raise ControlError("unauthenticated" if link else "not_found")
-            identity, clients = principal(service.control_settings.credentials_file, self.headers.get("Authorization", ""))
+            identity = principal(service.control_settings.credentials_file, self.headers.get("Authorization", ""))
             if (identity.startswith(IDENTITY) or identity in {"t2med-routing", "t2med-counters"}
                     and (service.config.source.parent / "control-retired").exists()):
                 raise ControlError("client_forbidden")
@@ -296,51 +308,47 @@ class Handler(BaseHTTPRequestHandler):
                     state["ai_enabled"] = service.config.ai_integration.admission_enabled
                 self._json(200, state)
                 return
-            return self._routing(identity, clients, PREFIX)
+            if self.path in {PREFIX + "state", PREFIX + "capabilities"}:
+                raise ControlError("method_not_allowed")
+            raise ControlError("not_found")
         except ControlError as error:
             self._error(error, command_response)
         except (OSError, ValueError, sqlite3.Error):
             self._error(ControlError("state_unavailable"), command_response)
 
-    def _routing(self, identity, clients, prefix):
+    def _routing(self, key, entry):
         service = self.server.service
-        command_response = False
-        try:
-            policy = service.config.routing_policy
-            clients = policy.permitted_clients(clients)
-            if self.path == prefix + "routing/workplaces":
-                if self.command != "GET":
-                    raise ControlError("method_not_allowed")
-                self._json(200, {"schema_version": 1, "pbx_id": service.control_settings.pbx_id,
-                                 "remote_enabled": policy.remote_enabled,
-                                 "mode": "all" if clients is None else "selected",
-                                 "client_ids": [] if clients is None else sorted(clients)})
-                return
-            path = prefix + "routing/requests"
-            if self.path == path and self.command == "POST":
-                data = self._body()
-                command_response = True
-                command = parse_command(data)
-                result = service.controller.submit(identity, clients, command)
-                status = (202 if result["state"] in {"accepted", "applying", "unknown"} else 200
-                          if result["state"] == "applied" else ControlError(result["error"]["code"]).status)
-                self._json(status, {"request": result, "error": result["error"]})
-                return
-            if self.path.startswith(path + "/") and UUID.fullmatch(self.path[len(path) + 1:]):
-                if self.command != "GET":
-                    raise ControlError("method_not_allowed")
-                command_response = True
-                result = service.controller.result(identity, clients, self.path[len(path) + 1:])
-                self._json(200, {"request": result, "error": result["error"]})
-                return
-            if self.path in {path, prefix + "state", prefix + "capabilities"}:
+        path = self.path.removeprefix("/control/v2/routing/")
+        granted = "routing" in entry["permissions"]
+        if path == "access" and self.command == "GET":
+            return self._json(200, service.routing_access(key, granted))
+        if not granted:
+            raise ControlError("routing_forbidden")
+        if path == "workplaces" and self.command == "GET":
+            # T2med 1.8.1 verifies this response during updates. It cannot authorize writes.
+            return self._json(200, {"schema_version": 1, "pbx_id": service.control_settings.pbx_id,
+                                    "remote_enabled": False, "mode": "selected", "client_ids": []})
+        identity = IDENTITY + key
+        if path == "requests" and self.command == "POST":
+            command = parse_command(self._body())
+            result = service.controller.submit(service.config, identity, command)
+            status = (202 if result["state"] in {"accepted", "applying", "unknown"} else 200
+                      if result["state"] == "applied" else ControlError(result["error"]["code"]).status)
+        elif path.startswith("requests/") and UUID.fullmatch(path[len("requests/"):]):
+            if self.command != "GET":
                 raise ControlError("method_not_allowed")
+            result = service.controller.result(service.config, identity, path[len("requests/"):])
+            status = 200
+        elif path in {"access", "workplaces", "requests"}:
+            raise ControlError("method_not_allowed")
+        else:
             raise ControlError("not_found")
-        except ControlError as error:
-            self._error(error, command_response)
+        self._json(status, {"schema_version": 2, "request": result, "error": result["error"]})
 
     def _error(self, error: ControlError, command: bool) -> None:
         body = {"error": error.payload}
+        if self.path.startswith("/control/v2/routing/"):
+            body["schema_version"] = 2
         if command:
             body["request"] = None
         try:

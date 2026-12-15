@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import fcntl
 import http.client
+import io
 import json
 import logging
 import os
 import re
 import signal
+import subprocess
 import threading
 import time
-from uuid import uuid4
+import wave
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import uuid4
 
 from .ai_import import import_next_case
 from .commander_token import read_token, token_path
@@ -36,6 +39,7 @@ from .models import AudioStatus, CallState, FieldName, SHORT_CALLBACKS
 from .spool import Spool, WorkingCall
 
 LOGGER = logging.getLogger(__name__)
+COMMANDER_AUDIO_LIMIT = 32 * 1024 * 1024
 
 
 def clean_transcript(value: str) -> str:
@@ -93,6 +97,44 @@ class FasterWhisperTranscriber:
         ).strip()
 
 
+def _commander_audio(path: Path) -> bytes:
+    """Resample Asterisk's 8 kHz mono PCM only for the Commander upload."""
+    with path.open("rb") as handle:
+        audio = handle.read(COMMANDER_AUDIO_LIMIT + 1)
+    if len(audio) > COMMANDER_AUDIO_LIMIT:
+        raise ValueError("Commander-Audio zu gross")
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (8000, 1, 2):
+                return audio
+            frames = wav.getnframes()
+            # Two 16-bit samples per input frame, plus the PCM WAV header.
+            if 44 + frames * 4 > COMMANDER_AUDIO_LIMIT:
+                raise ValueError("Commander-Audio zu gross")
+            pcm = wav.readframes(frames)
+    except (wave.Error, EOFError, RuntimeError) as exc:
+        raise ValueError("Ungueltige Commander-WAV-Datei") from exc
+    if not frames or len(pcm) != frames * 2:
+        raise ValueError("Unvollstaendige Commander-Aufnahme")
+
+    converted = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-loglevel", "error",
+            "-f", "s16le", "-ar", "8000", "-ac", "1", "-i", "pipe:0",
+            "-ar", "16000", "-f", "s16le", "pipe:1",
+        ],
+        input=pcm, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=5,
+    ).stdout
+    if len(converted) != frames * 4:
+        raise ValueError("Unvollstaendige Commander-Konvertierung")
+    # A WAV streamed by FFmpeg cannot have its final length patched on a pipe.
+    output = io.BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setparams((1, 2, 16000, 0, "NONE", ""))
+        target.writeframes(converted)
+    return output.getvalue()
+
+
 class CommanderTranscriber:
     def __init__(self, config: AppConfig, fallback: Transcriber):
         self.settings = config.whisper
@@ -111,18 +153,14 @@ class CommanderTranscriber:
                 self.retry_at = 0.0
             if self.settings.active_commander_ip and time.monotonic() >= self.retry_at:
                 return self._transcribe(path)
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as exc:
             self.retry_at = time.monotonic() + 30
             LOGGER.warning("Commander-ASR nicht nutzbar (%s), CPU-Whisper aktiv",
                            type(exc).__name__)
         return self.fallback.transcribe(path, field)
 
     def _transcribe(self, path: Path) -> str:
-        limit = 32 * 1024 * 1024
-        with path.open("rb") as handle:
-            audio = handle.read(limit + 1)
-        if len(audio) > limit:
-            raise ValueError("Commander-Audio zu gross")
+        audio = _commander_audio(path)
         request_id = uuid4().hex
         boundary = f"kienzlefon-{request_id}"
         body = (

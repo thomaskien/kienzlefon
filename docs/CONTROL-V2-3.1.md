@@ -1,6 +1,6 @@
 # Control v2 für Kienzlefon 3.1 und T2med 1.7
 
-> Historischer Stand. Für die aktuelle Telefonwahl mit T2med 1.8 gilt [Control v2 nach Nebenstellennummer](CONTROL-V2-3.2.md). Die unten beschriebenen alten Telefonzuordnungen sind entfallen.
+> Historischer Stand. Für die aktuelle Telefonwahl mit T2med 1.8 gilt [Control v2 nach Nebenstellennummer](CONTROL-V2-3.2.md). Die früheren Telefonzuordnungen und Schaltkennungen sind entfallen. Für die Rufgruppen gilt der [aktuelle Vertrag](ANLAGENSTEUERUNG.md).
 
 Verbindlicher Vertrag zwischen den beiden Modulen. Der Präfix aller Routen ist `/control/v2`. Fon 3.1 wird zuerst installiert. Die App-API der Middleware bleibt unverändert. Kein neuer AMI- oder root-Socket-Zugang für die Middleware.
 

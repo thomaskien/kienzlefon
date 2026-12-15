@@ -9,8 +9,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+import select
 import sys
+import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -18,6 +22,9 @@ from typing import TextIO
 from .models import RecordingResult
 
 RESPONSE = re.compile(r"^200 result=(-?\d+)(?: \((.*)\))?")
+SAMPLE_RATE = 16000
+PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
+SILENCE_THRESHOLD = 256  # Asterisk DSP default, mean absolute PCM amplitude.
 
 
 class AgiError(RuntimeError):
@@ -36,10 +43,11 @@ class AgiResponse:
 
 
 class AgiChannel:
-    def __init__(self, stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout):
+    def __init__(self, stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout, *, audio_fd: int = 3):
         self.stdin = stdin
         self.stdout = stdout
         self.environment = self._read_environment()
+        self.audio_fd = audio_fd if self.environment.get("agi_enhanced") == "1.0" else None
 
     def _read_environment(self) -> dict[str, str]:
         result: dict[str, str] = {}
@@ -54,9 +62,26 @@ class AgiChannel:
             if separator:
                 result[key.strip()] = value.strip()
 
-    def command(self, command: str) -> AgiResponse:
+    def _wait_for_response(self, audio: bytearray | None) -> None:
+        # EAGI also writes caller audio while playing prompts. Drain that pipe
+        # continuously, retaining samples only during the requested field.
+        assert self.audio_fd is not None
+        while True:
+            ready, _, _ = select.select([self.stdin, self.audio_fd], [], [])
+            if self.audio_fd in ready:
+                data = os.read(self.audio_fd, 65536)
+                if not data:
+                    raise AgiHangup("EAGI-Audiokanal beendet")
+                if audio is not None:
+                    audio.extend(data)
+            if self.stdin in ready:
+                return
+
+    def command(self, command: str, *, audio: bytearray | None = None) -> AgiResponse:
         self.stdout.write(command + "\n")
         self.stdout.flush()
+        if self.audio_fd is not None:
+            self._wait_for_response(audio)
         line = self.stdin.readline()
         if line == "":
             raise AgiHangup(f"Kanal waehrend AGI-Befehl beendet: {command}")
@@ -124,6 +149,8 @@ class AgiChannel:
         beep: bool = False,
         terminate_any_digit: bool = True,
     ) -> RecordingResult:
+        if self.audio_fd is not None and not beep and terminate_any_digit:
+            return self._record_wideband(path, silence_seconds, max_seconds)
         options = "k"
         if not beep:
             options += "q"
@@ -134,3 +161,61 @@ class AgiChannel:
         status = self.get_variable("RECORD_STATUS") or "UNKNOWN"
         present = path.is_file() and path.stat().st_size > 44
         return RecordingResult(path=path, status=status, present=present)
+
+    def _record_wideband(self, path: Path, silence_seconds: int, max_seconds: int) -> RecordingResult:
+        # Record() with silence detection switches the read format to 8 kHz,
+        # even for .wav16. EAGI supplies signed 16-bit mono PCM directly.
+        if self.get_variable("CHANNEL(audioreadformat)") != "slin16":
+            raise AgiError("EAGI liefert kein 16-kHz-PCM")
+        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
+        silence_limit = silence_seconds * PCM_BYTES_PER_SECOND
+        quiet = 0
+        tail = bytearray()
+        status = "TIMEOUT"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        with os.fdopen(fd, "wb") as handle, wave.open(handle, "wb") as wav:
+            wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
+            try:
+                while True:
+                    wait_ms = 100
+                    if deadline is not None:
+                        wait_ms = min(wait_ms, int((deadline - time.monotonic()) * 1000))
+                        if wait_ms <= 0:
+                            break
+                    start = len(tail) - len(tail) % 2
+                    digit = self.command(f"WAIT FOR DIGIT {wait_ms}", audio=tail).result
+                    end = len(tail) - len(tail) % 2
+                    if digit:
+                        # As in Record(), suppress the last quarter second of DTMF.
+                        del tail[-(PCM_BYTES_PER_SECOND // 4):]
+                        status = "DTMF"
+                        break
+                    if silence_limit > 0:
+                        quiet = _trailing_silence(tail[start:end], quiet)
+                        if quiet >= silence_limit:
+                            # Leave at most one second of trailing silence.
+                            if quiet > PCM_BYTES_PER_SECOND:
+                                del tail[-(quiet - PCM_BYTES_PER_SECOND):]
+                            status = "SILENCE"
+                            break
+                    keep = max(PCM_BYTES_PER_SECOND // 4, quiet - PCM_BYTES_PER_SECOND)
+                    if end > keep:
+                        wav.writeframes(tail[:end - keep])
+                        del tail[:end - keep]
+            finally:
+                # Finalize the WAV header and pending samples on hangup as well.
+                wav.writeframes(tail[:len(tail) - len(tail) % 2])
+            return RecordingResult(path=path, status=status, present=wav.getnframes() > 0)
+
+
+def _trailing_silence(pcm: bytearray, quiet: int) -> int:
+    """Count consecutive quiet PCM bytes in 20 ms windows."""
+    samples = memoryview(pcm).cast("h")
+    window = SAMPLE_RATE // 50
+    for offset in range(0, len(samples), window):
+        frame = samples[offset:offset + window]
+        if sum(map(abs, frame)) < SILENCE_THRESHOLD * len(frame):
+            quiet += frame.nbytes
+        else:
+            quiet = 0
+    return quiet

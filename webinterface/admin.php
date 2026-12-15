@@ -393,10 +393,6 @@ if (isset($_GET['api'])) {
                 if (!$authReady) {
                     throw new RuntimeException('Die Administration ist noch nicht vollständig eingerichtet.');
                 }
-                // A numeric routing ID such as "0" must remain an object key in JSON.
-                if (is_array($payload['changes']['routing_ids'] ?? null)) {
-                    $payload['changes']['routing_ids'] = (object)$payload['changes']['routing_ids'];
-                }
                 if (($payload['operation'] ?? '') === 'issue') {
                     // Passwordless sessions already passed the configured LAN, loopback or WireGuard check.
                     if ($authRequired && !$secureCookie && !in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1','::1'], true)) {
@@ -755,7 +751,7 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
             if (isset($link['error'])): ?><p><?= h($link['error']) ?></p>
             <?php elseif (is_array($link)): $net = $link['options'];
                 $labels = ['directory'=>'Nebenstellenübersicht', 'read'=>'Gespräche lesen', 'dial'=>'Wählen',
-                    'transfer'=>'Vermitteln', 'routing'=>'Rufgruppen schalten', 'live'=>'Live-Zähler',
+                    'transfer'=>'Vermitteln', 'routing'=>'Rufgruppen für alle Nutzer der Praxis-App schalten', 'live'=>'Live-Zähler',
                     'statistics'=>'Anrufstatistik'];
                 $linkChecks = static function (array $checked, array $choices) use ($labels): void {
                     foreach ($choices as $id): ?>
@@ -789,8 +785,8 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                 </details>
                 <?php foreach ($link['entries'] as $entry):
                     $active = ($entry['phone_access']['mode'] ?? '') === 'directory'; ?>
-                <details class="mt18" <?= $entry['pending'] ? 'open' : '' ?>>
-                    <summary><?= h($entry['installation_id']) ?> · <?= $entry['enabled'] ? 'Freigegeben' : 'Gesperrt' ?> · <?= count($entry['pending']) ?> offen</summary>
+                <details class="mt18">
+                    <summary><?= h($entry['installation_id']) ?> · <?= $entry['enabled'] ? 'Freigegeben' : 'Gesperrt' ?></summary>
                     <form class="link-account" data-installation="<?= h($entry['installation_id']) ?>" data-revision="<?= h($entry['revision']) ?>">
                     <p>Letzte bestätigte Verbindungsprüfung · <?= $entry['checked_at'] ? h(date('d.m.Y H:i:s', $entry['checked_at'])) : 'noch ausstehend' ?></p>
                     <fieldset data-scopes><legend>Freigaben der Installation</legend><?php $linkChecks($entry['permissions'], array_keys($labels)); ?></fieldset>
@@ -799,14 +795,6 @@ $productUrl = (string)($state['product']['url'] ?? 'https://kienzlefon.de');
                         'App-Telefonie gesperrt.' :
                         ($active ? 'Telefonwahl nach Nebenstellennummer.' :
                          'Telefonwahl ausstehend. In der Middleware die Verbindung prüfen und die Umstellung bestätigen.') ?></p>
-                    <?php if (!empty($entry['routing_requested'])): ?>
-                    <details <?= $entry['pending'] ? 'open' : '' ?>><summary>Separate Schaltrechte für Rufgruppen</summary>
-                    <?php foreach ($entry['routing_requested'] as $key): ?>
-                    <label class="check"><input type="checkbox" data-routing-grant="<?= h($key) ?>"
-                        <?= in_array($key, $entry['routing_approved'], true) ? 'checked' : '' ?>> <?= h($key) ?></label>
-                    <?php endforeach; ?>
-                    </details>
-                    <?php endif; ?>
                     <button class="button" value="approve">Freigaben speichern</button>
                     <button class="button secondary" value="<?= $entry['enabled'] ? 'block' : 'unblock' ?>"><?= $entry['enabled'] ? 'Sperren' : 'Entsperren' ?></button>
                     <button class="button secondary" value="revoke">Zugang widerrufen</button>
@@ -1599,9 +1587,7 @@ if (linkPanel) {
             const values = property => ({
                 directory_allowed:form.elements.directory_allowed[property],
                 permissions:Object.fromEntries(Array.from(form.querySelectorAll('[data-right]'),
-                    input => [input.dataset.right, input[property]])),
-                routing_ids:Object.fromEntries(Array.from(form.querySelectorAll('[data-routing-grant]'),
-                    input => [input.dataset.routingGrant, input[property]]))
+                    input => [input.dataset.right, input[property]]))
             });
             data.changes = changes(values('defaultChecked'), values('checked'));
             if (!Object.keys(data.changes).length) return showFlash('Keine Änderungen');

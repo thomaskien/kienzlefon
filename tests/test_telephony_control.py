@@ -68,7 +68,7 @@ def enabled(app_config, tmp_path):
 
 
 def command(state, extension, route="normal", *, member=False):
-    return parse_command({"request_id": str(uuid4()), "client_id": "empfang-1", "extension": extension,
+    return parse_command({"request_id": str(uuid4()), "extension": extension,
                           "route": route, "member": member, "expected_revision": f"r1:{state['epoch']}:{state['revision']}",
                           "pbx_epoch": state["epoch"], "expires_at": stamp(time.time() + 25)})
 
@@ -85,14 +85,14 @@ def test_concurrent_revision_cannot_remove_the_last_member_and_rot_is_independen
     controller.refresh(config)
     state = journal.load()
     first, second = command(state, "201"), command(state, "202")
-    assert controller.submit("test", {"empfang-1"}, first)["state"] == "accepted"
-    assert controller.submit("test", {"empfang-1"}, second)["state"] == "accepted"
+    assert controller.submit(config, "test", first)["state"] == "accepted"
+    assert controller.submit(config, "test", second)["state"] == "accepted"
     controller.refresh(config)
     controller.refresh(config)
     assert plant.members == {"normal": {"202": 1}, "specialist": {"202": 0}}
-    assert controller.result("test", {"empfang-1"}, first["request_id"])["state"] == "applied"
-    assert controller.result("test", {"empfang-1"}, second["request_id"])["error"]["code"] == "revision_conflict"
-    rejection("last_member", lambda: controller.submit("test", {"empfang-1"}, command(journal.load(), "202")))
+    assert controller.result(config, "test", first["request_id"])["state"] == "applied"
+    assert controller.result(config, "test", second["request_id"])["error"]["code"] == "revision_conflict"
+    rejection("last_member", lambda: controller.submit(config, "test", command(journal.load(), "202")))
 
 
 def test_lost_ami_reply_is_reconciled_without_reapplying(enabled):
@@ -101,18 +101,18 @@ def test_lost_ami_reply_is_reconciled_without_reapplying(enabled):
     controller.refresh(config)
     plant.changes.clear()
     request = command(journal.load(), "201")
-    controller.submit("test", {"empfang-1"}, request)
+    controller.submit(config, "test", request)
     plant.lose_reply = True
     controller.refresh(config)
-    assert controller.result("test", {"empfang-1"}, request["request_id"])["state"] == "unknown"
+    assert controller.result(config, "test", request["request_id"])["state"] == "unknown"
     plant.lose_reply = False
     plant.connected = True
     controller = Controller(journal, plant)
     controller.refresh(config)
-    assert controller.submit("test", {"empfang-1"}, request)["state"] == "applied"
+    assert controller.submit(config, "test", request)["state"] == "applied"
     assert plant.changes == [("normal", "201", None)]
-    rejection("request_id_conflict", lambda: controller.submit("test", {"empfang-1"}, {**request, "member": True}))
-    rejection("request_not_found", lambda: controller.result("different", {"empfang-1"}, request["request_id"]))
+    rejection("request_id_conflict", lambda: controller.submit(config, "test", {**request, "member": True}))
+    rejection("request_not_found", lambda: controller.result(config, "different", request["request_id"]))
 
 
 def test_rights_removal_before_application_and_new_process_reset(enabled):
@@ -120,15 +120,15 @@ def test_rights_removal_before_application_and_new_process_reset(enabled):
     controller = Controller(journal, plant)
     controller.refresh(config)
     request = command(journal.load(), "201")
-    controller.submit("test", {"empfang-1"}, request)
+    controller.submit(config, "test", request)
     changed = replace(config, routing_policy=replace(config.routing_policy, remote_enabled=False))
     controller.refresh(changed)
-    result = controller.result("test", {"empfang-1"}, request["request_id"])
-    assert result["state"] == "rejected"
+    rejection("global_disabled", lambda: controller.result(changed, "test", request["request_id"]))
+    assert journal.request("test", request["request_id"])[1]["state"] == "rejected"
     assert set(plant.members["normal"]) == {"201", "202"}
     controller.refresh(config)
     another = command(journal.load(), "201")
-    controller.submit("test", {"empfang-1"}, another)
+    controller.submit(config, "test", another)
     controller.refresh(config)
     old_epoch = journal.load()["epoch"]
     assert set(plant.members["normal"]) == {"202"}
@@ -137,7 +137,7 @@ def test_rights_removal_before_application_and_new_process_reset(enabled):
     controller.refresh(config)
     assert journal.load()["epoch"] != old_epoch
     assert set(plant.members["normal"]) == {"201", "202"}
-    assert controller.result("test", {"empfang-1"}, another["request_id"])["state"] == "applied"
+    assert controller.result(config, "test", another["request_id"])["state"] == "applied"
 
 
 def test_runtime_drift_disables_snapshot_and_is_reconciled(enabled):
@@ -190,10 +190,10 @@ def test_live_counts_bridge_phases_and_ignores_child_leg_after_hangup():
 def test_control_credentials_store_hashes_and_no_other_client_can_use_them(enabled, tmp_path):
     config, _journal, _plant = enabled
     token_path = tmp_path / "first.token"
-    register(config, "test-id", ["empfang-1"], token_path)
+    register(config, "test-id", token_path)
     token = token_path.read_text().strip()
-    assert principal(config.control_api.credentials_file, "Bearer " + token) == ("test-id", {"empfang-1"})
-    assert credentials(config.control_api.credentials_file)["test-id"][0] == hashlib.sha256(token.encode()).hexdigest()
+    assert principal(config.control_api.credentials_file, "Bearer " + token) == "test-id"
+    assert credentials(config.control_api.credentials_file)["test-id"] == hashlib.sha256(token.encode()).hexdigest()
     assert token not in config.control_api.credentials_file.read_text()
     rejection("unauthenticated", lambda: principal(config.control_api.credentials_file, "Bearer " + "a" * 64))
 
@@ -212,33 +212,20 @@ def test_policy_toml_round_trip_retains_existing_other_tables(enabled):
         write_policy(config, RoutingPolicy.parse(data), journal.directory)
 
 
-def test_scope_rotation_revocation_and_legacy_empty_list(enabled, tmp_path):
-    from kienzlefon.control_api import encode_credentials
+def test_legacy_rotation_removes_old_client_lists(enabled, tmp_path):
+    from kienzlefon.control_setup import ensure_credentials
 
     config, journal, plant = enabled
-    token = tmp_path / "practice.token"
-    register(config, "middleware", None, token)
-    service = ControlService(config, journal, plant)
-    service.controller.refresh(config)
-    request = command(journal.load(), "201")
-    service.controller.submit("middleware", None, request)
-    register(config, "middleware", ["limited"], tmp_path / "replacement.token")
-    service.controller.refresh(config)
-    assert service.controller.result("middleware", None, request["request_id"])["error"]["code"] == "client_forbidden"
-    assert "201" in plant.members["normal"]
-    register(config, "middleware", None, tmp_path / "rotation.token")
     path = config.control_api.credentials_file
-    assert credentials(path)["middleware"][1] == {"limited"}
-    path.write_text(encode_credentials({"reader": ("1" * 64, set())}))
-    register(config, "reader", None, tmp_path / "reader.token")
-    assert credentials(path)["reader"][1] == set()
-    with pytest.raises(ValueError):
-        register(config, "t2med-counters", None, tmp_path / "bad.token")
-    path.write_text(encode_credentials({"t2med-counters": ("1" * 64, {"old-place"})}))
-    register(config, "t2med-counters", None, tmp_path / "legacy-rotation.token")
-    assert credentials(path)["t2med-counters"][1] == {"old-place"}
-    with pytest.raises(ValueError):
-        register(config, "t2med-counters", ["another-place"], tmp_path / "denied.token")
+    for i, allowed in enumerate(([], ["limited"], None)):
+        legacy = {"id": "reader", "allowed_clients": allowed, "token_sha256": "1" * 64}
+        path.write_text(json.dumps({"schema_version": 2, "identities": [legacy]}))
+        path.chmod(0o600)
+        ensure_credentials(config)
+        assert credentials(path) == {"reader": "1" * 64}
+        assert json.loads(path.read_text())["identities"][0]["allowed_clients"] == []
+        register(config, "reader", tmp_path / f"reader{i}.token")
+        assert credentials(path)["reader"] != "1" * 64
     invalid = {"id": "reader", "allowed_clients": None, "token_sha256": "1" * 64}
     for version, identity in ((1, invalid), (2, {**invalid, "id": "t2med-counters"})):
         path.write_text(json.dumps({"schema_version": version, "identities": [identity]}))
@@ -246,7 +233,7 @@ def test_scope_rotation_revocation_and_legacy_empty_list(enabled, tmp_path):
             credentials(path)
 
 
-def test_pair_routing_without_promoting_counter_or_legacy_identity(app_config, tmp_path, monkeypatch):
+def test_counter_pairing_cannot_create_a_second_routing_access(app_config, tmp_path, monkeypatch):
     from kienzlefon import t2med_counters as pairing
     from kienzlefon.config import load_config
     from kienzlefon.control_setup import enable_local, ensure_credentials
@@ -273,31 +260,20 @@ def test_pair_routing_without_promoting_counter_or_legacy_identity(app_config, t
 
     pairing.publish(prepare("old-installer"), False)
     before = path.read_bytes()
-    assert credentials(path)["t2med-counters"] == ("c" * 64, set())
-    work = prepare("new-installer", "d" * 64)
-    pairing.publish(work, False)
-    assert credentials(path)["t2med-routing"] == ("d" * 64, None)
-    assert credentials(path)["t2med-counters"] == ("c" * 64, set())
-    assert not (prepare("repeat", "d" * 64) / "identities.new").exists()
-    pairing.publish(work, True)
+    assert credentials(path)["t2med-counters"] == "c" * 64
+    with pytest.raises(pairing.SetupError, match="Control-v2"):
+        prepare("routing", "d" * 64)
     assert path.read_bytes() == before
-    with pytest.raises(pairing.SetupError, match="eigener Praxiszugang"):
-        prepare("reader-collision", "c" * 64)
-    register(config, "external", ["platz-1"], tmp_path / "limited.token")
-    with pytest.raises(pairing.SetupError, match="weiterverwenden"):
-        prepare("preserve-restriction", "e" * 64)
-    digest, clients = credentials(path)["external"]
-    assert clients == {"platz-1"}
-    assert not (prepare("reuse-restriction", digest) / "identities.new").exists()
+    assert not (prepare("repeat") / "identities.new").exists()
 
 
-def test_http_api_scopes_commands_and_known_replays(enabled, tmp_path):
+def test_v1_api_is_read_only(enabled, tmp_path):
     config, journal, plant = enabled
     config.routing_policy.members["201"]["specialist"] = Membership(eligible=True)
     config = replace(config, control_api=replace(config.control_api, port=0))
     token, other = tmp_path / "first.token", tmp_path / "second.token"
-    register(config, "first", ["empfang-1"], token)
-    register(config, "other", ["empfang-2"], other)
+    register(config, "first", token)
+    register(config, "other", other)
     reader = tmp_path / "reader.token"
     reader.write_text("c" * 64)
     reader.chmod(0o600)
@@ -306,7 +282,7 @@ def test_http_api_scopes_commands_and_known_replays(enabled, tmp_path):
     identities["identities"].append({"id": "t2med-counters", "token_sha256": hashlib.sha256(reader.read_bytes()).hexdigest(), "allowed_clients": []})
     path.write_text(json.dumps(identities))
     practice = tmp_path / "practice.token"
-    register(config, "t2med-routing", None, practice)
+    register(config, "t2med-routing", practice)
     service = ControlService(config, journal, plant)
     service.controller.refresh(config)
     service.epoch = journal.load()["epoch"]
@@ -339,48 +315,11 @@ def test_http_api_scopes_commands_and_known_replays(enabled, tmp_path):
             path = "/control/v1/routing/requests"
             assert exchange("GET", "/control/v1/state", reader)[0] == 200
             assert exchange("GET", "/control/v1/capabilities", reader)[0] == 200
-            assert exchange("POST", path, reader, json.dumps(request))[0] == 403
-            assert exchange("POST", path, other, json.dumps(request))[0] == 403
-            assert exchange("POST", path, token, json.dumps(request))[0] == 202
-            service.controller.refresh(config)
-            assert exchange("POST", path, token, json.dumps(request))[1]["request"]["state"] == "applied"
-            assert exchange("GET", f"{path}/{request['request_id']}", other)[0] == 404
-            scope = "/control/v1/routing/workplaces"
-            assert exchange("GET", scope, practice)[1] == {
-                "schema_version": 1, "pbx_id": "synthetic-pbx", "remote_enabled": True,
-                "mode": "all", "client_ids": []}
-            assert exchange("GET", scope, token)[1]["client_ids"] == ["empfang-1"]
-            assert exchange("GET", scope, reader)[1]["mode"] == "selected"
-            assert exchange("GET", scope, reader)[1]["client_ids"] == []
-            for workplace, member in (("platz-neu-1", True), ("platz-neu-2", False)):
-                cmd = {**command(journal.load(), "201", member=member), "client_id": workplace}
-                assert exchange("POST", path, practice, json.dumps(cmd))[0] == 202
-                service.controller.refresh(config)
-                assert exchange("GET", f"{path}/{cmd['request_id']}", practice)[1]["request"]["state"] == "applied"
-                assert ("201" in plant.members["normal"]) is member
-            for member in (True, False):
-                cmd = {**command(journal.load(), "201", "specialist", member=member), "client_id": "platz-neu-2"}
-                assert exchange("POST", path, practice, json.dumps(cmd))[1]["error"]["code"] == "admin_locked"
-            ext = next(ext for ext in exchange("GET", "/control/v1/state", practice)[1]["extensions"] if ext["id"] == "201")
-            rights = ext["routing"]["permissions"]
-            assert rights["normal"]["can_enable"] and rights["normal"]["can_disable"]
-            assert not rights["specialist"]["can_enable"] and not rights["specialist"]["can_disable"]
-            for selected in (("platz-neu-1",), ()):
-                limited = replace(config, routing_policy=replace(config.routing_policy,
-                                  routing_allowlist=selected))
-                service.config = limited
-                service.controller.refresh(limited)
-                assert exchange("GET", scope, practice)[1]["client_ids"] == list(selected)
-                assert exchange("GET", scope, practice)[1]["mode"] == "selected"
-                assert exchange("GET", scope, token)[1]["client_ids"] == []
-                cmd = {**command(journal.load(), "201", member=True), "client_id": "platz-neu-2"}
-                assert exchange("POST", path, practice, json.dumps(cmd))[1]["error"]["code"] == "client_forbidden"
-                if selected:
-                    cmd["client_id"] = selected[0]
-                    assert exchange("POST", path, practice, json.dumps(cmd))[0] == 202
-                    service.controller.refresh(limited)
-                    assert exchange("GET", f"{path}/{cmd['request_id']}", practice)[1]["request"]["state"] == "applied"
-            assert exchange("GET", f"{path}/{request['request_id']}", token)[0] == 404
+            for credential in (reader, other, token, practice):
+                assert exchange("POST", path, credential, json.dumps(request))[0] == 404
+                assert exchange("GET", f"{path}/{request['request_id']}", credential)[0] == 404
+                assert exchange("GET", "/control/v1/routing/workplaces", credential)[0] == 404
+            assert not journal.pending()
         finally:
             server.shutdown()
             thread.join(timeout=2)
@@ -459,7 +398,7 @@ def test_local_setup_keeps_credentials_and_external_settings(app_config, tmp_pat
     token = tmp_path / "control-admin-lokal.token"
     initial = token.read_bytes(), config.control_api.credentials_file.read_bytes()
     assert token.stat().st_mode & 0o777 == 0o600
-    assert principal(config.control_api.credentials_file, "Bearer " + token.read_text().strip())[0] == "admin-lokal"
+    assert principal(config.control_api.credentials_file, "Bearer " + token.read_text().strip()) == "admin-lokal"
     setup.ensure_credentials(config)
     assert initial == (token.read_bytes(), config.control_api.credentials_file.read_bytes())
     etc = tmp_path / "asterisk"

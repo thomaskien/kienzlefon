@@ -1,4 +1,4 @@
-# Kienzlefon-Webinterface in Kienzlefon 3.2.2
+# Kienzlefon-Webinterface in Kienzlefon 3.2.3
 
 Das Webinterface gehoert zur Kienzlefon-Hauptversion und besitzt keine eigene
 Produktversion mehr. Der Hauptinstaller aktualisiert eine vorhandene

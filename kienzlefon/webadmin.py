@@ -1549,7 +1549,7 @@ class WebAdminWorker:
         if (not isinstance(data, dict) or set(data) - {"remote_enabled", "members"}
                 or not isinstance(data.get("members", {}), dict)):
             raise WebAdminError("Ungültige Rufgruppenrichtlinie")
-        # Merge individual checkboxes into the current policy, including any local ACL.
+        # Merge changed checkboxes into the current group settings.
         current = policy_for(config).export()
         if "remote_enabled" in data:
             current["remote_enabled"] = data["remote_enabled"]

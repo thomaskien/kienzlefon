@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     from .config import AppConfig
 
 PBX_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-CLIENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 EXTENSION = re.compile(r"[0-9]{2,8}")
 ROUTES = {"normal": "Normal", "specialist": "ROT"}
 
@@ -86,15 +85,6 @@ class Membership:
 class RoutingPolicy:
     remote_enabled: bool = False
     members: Mapping[str, Mapping[str, Membership]] = field(default_factory=dict)
-    # Preserve a pre-existing, restrictive routing ACL across upgrades and policy edits.
-    # None imposes no extra ceiling. An empty tuple denies all remote group changes.
-    routing_allowlist: tuple[str, ...] | None = None
-
-    def permitted_clients(self, identity_clients: set[str] | None) -> set[str] | None:
-        if self.routing_allowlist is None:
-            return identity_clients
-        selected = set(self.routing_allowlist)
-        return selected if identity_clients is None else selected.intersection(identity_clients)
 
     @classmethod
     def parse(cls, value: object) -> RoutingPolicy:
@@ -111,24 +101,11 @@ class RoutingPolicy:
             if not isinstance(routes, Mapping) or set(routes) != ROUTES.keys():
                 raise ValueError("Normal und ROT müssen je Nebenstelle angegeben werden")
             parsed[extension] = {route: Membership.parse(data, route) for route, data in routes.items()}
-        ids = value.get("routing_allowlist", [])
-        restricted = "routing_allowlist" in value
-        if {"workplace_mode", "workplace_ids"} & value.keys():
-            # Read old TOML and persisted journal records once, preserving any ceiling.
-            mode = value.get("workplace_mode", "all")
-            if restricted or mode not in ("all", "selected"):
-                raise ValueError("Uneindeutige Rufgruppenfreigabe")
-            ids = value.get("workplace_ids", [])
-            restricted = mode == "selected"
-        if (not isinstance(ids, list) or len(ids) > 1024
-                or any(not isinstance(client, str) or not CLIENT.fullmatch(client) for client in ids)
-                or len(set(ids)) != len(ids)):
-            raise ValueError("Ungültige oder doppelte Schaltkennung")
-        return cls(boolean(value.get("remote_enabled", False)), parsed, tuple(sorted(ids)) if restricted else None)
+        # Legacy per-seat fields are accepted for upgrades and never exported.
+        return cls(boolean(value.get("remote_enabled", False)), parsed)
 
     def export(self) -> dict:
-        acl = {} if self.routing_allowlist is None else {"routing_allowlist": list(self.routing_allowlist)}
-        return {"remote_enabled": self.remote_enabled, **acl, "members": {
+        return {"remote_enabled": self.remote_enabled, "members": {
             extension: {route: asdict(member) for route, member in routes.items()}
             for extension, routes in self.members.items()
         }}
@@ -167,7 +144,7 @@ def policy_for(config: AppConfig) -> RoutingPolicy:
                                  penalty=int(extension) - first if is_normal else 0),
             "specialist": Membership(eligible=is_specialist, default_member=is_specialist),
         })
-    result = RoutingPolicy(policy.remote_enabled, members, policy.routing_allowlist)
+    result = RoutingPolicy(policy.remote_enabled, members)
     if config.control_api.enabled and any(not members for members in result.defaults().values()):
         raise ValueError("Normal und ROT brauchen jeweils mindestens ein Standardmitglied")
     return result

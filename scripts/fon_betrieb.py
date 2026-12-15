@@ -318,10 +318,8 @@ class Wechsel:
                         if (section, key) == ("telefonie", "phones"):
                             return updated[section].get(key) == [
                                 {k: v for k, v in row.items() if k != "client_ids"} for row in value]
-                        if section == "routing_policy" and key in {"workplace_mode", "workplace_ids"}:
-                            limit = entries.get("workplace_ids", []) if entries.get("workplace_mode") == "selected" else None
-                            return (key not in updated[section] and updated[section].get("routing_allowlist") ==
-                                    (sorted(limit) if limit is not None else None))
+                        if section == "routing_policy" and key in {"workplace_mode", "workplace_ids", "routing_allowlist"}:
+                            return key not in updated[section]
                         if (section, key) == ("ansagen", "no_selection_closed"):
                             default = tomllib.loads((s.base / "config/kienzlefon.toml.example").read_text())[section][key]
                             return (updated[section].get(key) == default and

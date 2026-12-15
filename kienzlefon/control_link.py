@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -13,7 +14,7 @@ from uuid import uuid4
 
 from .call_directory import digest, instance, private_json, revision
 from .middleware import private_write
-from .telephony_control import CLIENT, ControlError, SourceError, UUID
+from .telephony_control import ControlError, SourceError, UUID
 
 RIGHTS = ("directory", "read", "dial", "transfer", "routing", "live", "statistics")
 HEX = re.compile("[0-9a-f]{64}")
@@ -41,43 +42,10 @@ def rights(values, allowed=RIGHTS):
     return sorted(values)
 
 
-def routing_grants(rows):
-    """The middleware's routing protocol has its own IDs, never a phone binding."""
-    valid(isinstance(rows, list) and len(rows) <= 512)
-    result = {}
-    for item in rows:
-        valid(isinstance(item, dict) and set(item) == {"client_id", "extension", "permissions"})
-        key = item["client_id"]
-        valid(isinstance(key, str) and CLIENT.fullmatch(key) and key not in result and
-              item["extension"] == "" and item["permissions"] == ["routing"])
-        result[key] = {"extension": "", "permissions": ["routing"]}
-    return result
-
-
-def initial_routing(cfg, requested):
-    # A previous installation may have a narrower ceiling for group changes.
-    if not (cfg.source.parent / "t2med-pairing.json").exists():
-        return requested.copy()
-    from .control_api import credentials
-    path = cfg.control_api.credentials_file
-    previous = credentials(path) if path.exists() else {}
-    allowed = previous.get("t2med-routing", ("", set()))[1]
-    return {k: v for k, v in requested.items() if allowed is None or k in allowed}
-
-
-def discard_phone_bindings(cfg, entry):
-    """Only explicit routing rights survive import of a pre-directory grant store."""
-    for name in ("requested", "approved"):
-        grants = {}
-        for key, row in entry[name].items():
-            if "routing" not in row["permissions"]:
-                continue
-            # A stale mixed approval for a missing phone must not start working on upgrade.
-            if name == "approved" and row["extension"] and row["extension"] not in cfg.directory.phones:
-                continue
-            grants[key] = {"extension": "", "permissions": ["routing"]}
-        entry[name] = grants
-    entry["approved"] = {k: v for k, v in entry["approved"].items() if k in entry["requested"]}
+def discard_assignments(entry):
+    """Old seat lists never grant or restrict the installation's service rights."""
+    entry.pop("requested", None)
+    entry.pop("approved", None)
     for check in list(entry.get("checks", {})):
         if check.startswith("state/"):
             del entry["checks"][check]
@@ -92,19 +60,8 @@ def phone_rights(cfg, entry):
     return sorted(scopes & {"read", "dial", "transfer"})
 
 
-def effective(cfg, entry):
-    requested, approved = entry["requested"], entry["approved"]
-    pending = sorted(requested.keys() - approved.keys())
-    if not cfg.routing_policy.remote_enabled or "routing" not in entry["permissions"]:
-        return {}, pending
-    permitted = cfg.routing_policy.permitted_clients(requested.keys() & approved.keys())
-    return {k: approved[k] for k in permitted}, pending
-
-
 def view(cfg, identifier, entry, epoch=None, available=False):
-    clients, pending = effective(cfg, entry)
-    rev = digest([revision(cfg), identifier, entry["permissions"], entry["requested"],
-                  entry["approved"], clients, pending])
+    rev = digest([revision(cfg), identifier, entry["permissions"]])
     extra = {}
     if entry.get("directory_allowed") or entry.get("directory_mode"):
         access = dict(mode="directory" if entry.get("directory_mode") else "legacy",
@@ -113,7 +70,8 @@ def view(cfg, identifier, entry, epoch=None, available=False):
         rev = digest([rev, access])
     return dict(schema_version=2, pbx_id=cfg.control_api.pbx_id, pbx_epoch=epoch, revision=rev, **extra,
                 installation_id=identifier, available=bool(available), permissions=entry["permissions"],
-                clients=[dict(client_id=key, **row) for key, row in sorted(clients.items())], pending=pending)
+                # Empty response fields for the connection check in T2med 1.8.1.
+                clients=[], pending=[])
 
 
 class Links:
@@ -127,12 +85,18 @@ class Links:
         data = private_json(self.path)
         valid(data["pbx_id"] == cfg.control_api.pbx_id, "state_unavailable")
         for entry in data["entries"].values():
-            discard_phone_bindings(cfg, entry)
+            discard_assignments(entry)
         return data
+
+    def migrate(self, cfg):
+        if self.path.exists() and any(
+                "requested" in e or "approved" in e for e in private_json(self.path)["entries"].values()):
+            # Re-read under the same lock as concurrent admin and pairing changes.
+            with self.transaction(cfg):
+                pass
 
     @contextmanager
     def transaction(self, cfg):
-        import json
         self.dir.mkdir(parents=True, mode=0o700, exist_ok=True)
         fd = os.open(self.dir / ".middleware-v2.lock", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -162,27 +126,23 @@ class Links:
     def pair(self, cfg, body):
         from .control_api import credentials
         modern = "phone_access" in body
-        if modern:
-            valid(body["phone_access"] == DIRECTORY_MODE and set(body) <= {"code", "token_sha256", "clients", "phone_access"}
-                  and {"code", "token_sha256"} <= set(body))
-        else:
-            valid(set(body) == {"code", "token_sha256", "clients"})
+        valid(set(body) <= {"code", "token_sha256", "clients", "phone_access"}
+              and {"code", "token_sha256"} <= set(body) and body.get("clients", []) == [])
+        valid(not modern or body["phone_access"] == DIRECTORY_MODE)
         code, token = body["code"], body["token_sha256"]
         valid(isinstance(code, str) and re.fullmatch("[a-f0-9]{32}", code), "unauthenticated")
         valid(isinstance(token, str) and HEX.fullmatch(token))
-        requested = routing_grants(body.get("clients", []))
         with self.transaction(cfg) as data:
             invite = data.get("invite")
             valid(invite and invite["network"] == network_id(cfg) and 0 < invite["expires"] - time.time() <= 600
                   and hmac.compare_digest(invite["hash"], sha(code)), "unauthenticated")
             for path in (cfg.control_api.credentials_file, cfg.source.parent / "call-identities.json"):
                 if path.exists():
-                    valid(all(v[0] != token for v in credentials(path).values()), "client_forbidden")
+                    valid(token not in credentials(path).values(), "client_forbidden")
             valid(all(e["hash"] != token for e in data["entries"].values()), "client_forbidden")
             key = str(uuid4())
             valid(not modern or invite.get("directory_allowed"), "client_forbidden")
-            entry = dict(hash=token, permissions=invite["permissions"], requested=requested,
-                         approved=initial_routing(cfg, requested), enabled=True, created=int(time.time()),
+            entry = dict(hash=token, permissions=invite["permissions"], enabled=True, created=int(time.time()),
                          directory_allowed=bool(invite.get("directory_allowed")), directory_mode=modern)
             data["entries"][key] = entry
             del data["invite"]
@@ -197,17 +157,6 @@ class Links:
                     valid(entry["enabled"], "unauthenticated")
                     return key, entry
         return None
-
-    def sync(self, cfg, key, body):
-        valid(set(body) == {"clients", "revision"})
-        rows = routing_grants(body["clients"])
-        with self.transaction(cfg) as data:
-            entry = data["entries"].get(key)
-            valid(entry and entry["enabled"], "unauthenticated")
-            valid(view(cfg, key, entry)["revision"] == body["revision"], "revision_conflict")
-            entry["approved"] = {k: v for k, v in entry["approved"].items() if k in rows}
-            entry["requested"] = rows
-        return entry
 
     def activate(self, service, key, body):
         valid(set(body) == {"revision", "phone_access"} and body["phone_access"] == DIRECTORY_MODE)
@@ -273,8 +222,7 @@ class Links:
                 active.update(checked_at=min(active["checks"][k] for k in required),
                               checked_revision=rev, checked_network=network)
 
-    def administer(self, cfg, action, key, rev, permissions=None, routing=None, directory_allowed=None,
-                   *, web_changes=None):
+    def administer(self, cfg, action, key, rev, permissions=None, *, directory_allowed=None, web_changes=None):
         with self.transaction(cfg) as data:
             entry = data["entries"].get(key)
             if web_changes is None:
@@ -283,21 +231,17 @@ class Links:
                 valid(entry and isinstance(web_changes, dict), "unknown_installation")
                 if action == "approve":
                     # Use the current grants inside the same transaction as the write.
-                    valid(set(web_changes) <= {"permissions", "routing_ids", "directory_allowed"})
+                    valid(set(web_changes) <= {"permissions", "directory_allowed"})
                     scopes = set(entry["permissions"])
-                    granted = set(entry["approved"])
-                    for name, selected, allowed in (("permissions", scopes, RIGHTS),
-                                                    ("routing_ids", granted, entry["requested"])):
-                        delta = web_changes.get(name, {})
-                        valid(isinstance(delta, dict))
-                        for choice, enabled in delta.items():
-                            valid(choice in allowed and type(enabled) is bool)
-                            if enabled:
-                                selected.add(choice)
-                            else:
-                                selected.discard(choice)
+                    delta = web_changes.get("permissions", {})
+                    valid(isinstance(delta, dict))
+                    for choice, enabled in delta.items():
+                        valid(choice in RIGHTS and type(enabled) is bool)
+                        if enabled:
+                            scopes.add(choice)
+                        else:
+                            scopes.discard(choice)
                     permissions = sorted(scopes)
-                    routing = [dict(client_id=k, extension="", permissions=["routing"]) for k in sorted(granted)]
                     if "directory_allowed" in web_changes:
                         directory_allowed = web_changes["directory_allowed"]
                         valid(type(directory_allowed) is bool)
@@ -314,9 +258,6 @@ class Links:
                 if directory_allowed is not None:
                     valid(type(directory_allowed) is bool)
                     entry["directory_allowed"] = directory_allowed
-                chosen = routing_grants(routing)
-                valid(set(chosen) <= set(entry["requested"]))
-                entry["approved"] = chosen
                 entry.pop("generation", None)
                 entry.pop("checked_at", None)
 
@@ -325,16 +266,17 @@ class Links:
         result = []
         for key, entry in data["entries"].items():
             state = view(cfg, key, entry)
+            state.pop("clients")
+            state.pop("pending")
             result.append(dict(state, enabled=entry["enabled"], checked_at=entry.get("checked_at"),
-                               directory_allowed=bool(entry.get("directory_allowed")),
-                               requested=[dict(client_id=k, **v) for k, v in entry["requested"].items()],
-                               approved=[dict(client_id=k, **v) for k, v in entry["approved"].items()]))
+                               directory_allowed=bool(entry.get("directory_allowed"))))
         return result
 
-    def permits(self, cfg, key, client):
-        entry = self.read(cfg)["entries"].get(key)
-        return bool(entry and entry["enabled"] and
-                    "routing" in effective(cfg, entry)[0].get(client, {}).get("permissions", []))
+    def permits(self, cfg, principal):
+        if not principal.startswith(IDENTITY):
+            return False
+        entry = self.read(cfg)["entries"].get(principal[len(IDENTITY):])
+        return bool(entry and entry["enabled"] and "routing" in entry["permissions"])
 
 
 def phone_request(handler, connection, entry, identity, body, preview):
@@ -389,6 +331,10 @@ def dispatch(handler, installation):
     cfg = service.config
     path = handler.path.removeprefix("/control/v2/")
     method = handler.command
+    if path.startswith("routing/"):
+        valid(installation, "unauthenticated")
+        valid("X-Kienzlefon-Workplace" not in handler.headers)
+        return handler._routing(*installation)
     valid(service.calls and cfg.source.read_bytes() == service.calls.config_bytes, "state_unavailable")
     if path == "pair":
         valid(method == "POST", "method_not_allowed")
@@ -398,8 +344,7 @@ def dispatch(handler, installation):
         key, entry = installation
     if path == "connection" and method == "POST":
         body = handler._body(nested=True)
-        entry = (service.links.activate(service, key, body) if "phone_access" in body
-                 else service.links.sync(cfg, key, body))
+        entry = service.links.activate(service, key, body)
     connection = view(cfg, key, entry, service.epoch, service.calls.ready)
     modern = entry.get("directory_mode", False)
     preview = handler.headers.get("X-Kienzlefon-Phone-Mode") == "directory" and not modern
@@ -448,10 +393,6 @@ def dispatch(handler, installation):
         if path == "plant/state":
             service.links.record_check(cfg, key, entry, connection, path)
         return handler._json(200, state)
-    if path.startswith("routing/"):
-        valid("routing" in scope, "client_forbidden")
-        allowed = {row["client_id"] for row in connection["clients"]}
-        return handler._routing(identity, allowed, "/control/v2/")
     body = handler._body() if method == "POST" else {}
     valid(modern or preview, "client_forbidden")
     return phone_request(handler, connection, entry, identity, body, preview)

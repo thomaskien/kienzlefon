@@ -9,11 +9,17 @@
 
 from __future__ import annotations
 
+import io
 import json
+import shutil
+import subprocess
 import wave
 from dataclasses import replace
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -335,6 +341,78 @@ def test_faster_whisper_routes_fields_and_loads_unique_models_once(app_config) -
         "Wirkstärke und Packungsgröße."
     )
     assert models["large-v3-turbo"].calls[1]["initial_prompt"] is None
+
+
+@pytest.fixture
+def commander_call(app_config, tmp_path, monkeypatch):
+    app_config.source.write_text(
+        app_config.source.read_text().replace('commander_ip = ""', 'commander_ip = "192.0.2.42"')
+    )
+    path = tmp_path / "grund.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(b"\x00\x00\x00\x20\x00\x00\x00\xe0" * 200)
+    local = MagicMock()
+    local.transcribe.return_value = "lokal"
+    connect = MagicMock()
+    monkeypatch.setattr("kienzlefon.worker.http.client.HTTPConnection", connect)
+    return CommanderTranscriber(app_config, local), path, connect
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg fehlt")
+def test_commander_resamples_only_the_upload_and_keeps_original_for_fallback(commander_call):
+    transcriber, path, connect = commander_call
+    original = path.read_bytes()
+    response = connect.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = b'{"text":"vom Commander"}'
+    assert transcriber.transcribe(path, FieldName.REASON) == "vom Commander"
+    transcriber.fallback.transcribe.assert_not_called()
+    method, url, body, headers = connect.return_value.request.call_args.args
+    assert (method, url) == ("POST", "/v1/asr/final-block")
+    message = BytesParser(policy=policy.default).parsebytes(
+        f"Content-Type: {headers['Content-Type']}\r\n\r\n".encode() + body
+    )
+    language, upload = message.iter_parts()
+    assert language.get_payload(decode=True) == b"de"
+    assert upload.get_filename() == "audio.wav"
+    with wave.open(io.BytesIO(upload.get_payload(decode=True)), "rb") as wav:
+        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16000, 1, 2)
+        assert wav.getnframes() == 1600
+        samples = wav.readframes(wav.getnframes())
+        assert len(samples) == 3200 and any(samples)
+    assert path.read_bytes() == original
+
+    response.status = 502
+    assert transcriber.transcribe(path, FieldName.REASON) == "lokal"
+    transcriber.fallback.transcribe.assert_called_once_with(path, FieldName.REASON)
+    assert path.read_bytes() == original
+
+
+def test_commander_conversion_timeout_uses_original_without_upload(commander_call, monkeypatch):
+    transcriber, path, connect = commander_call
+    original = path.read_bytes()
+    monkeypatch.setattr(
+        "subprocess.run", MagicMock(side_effect=subprocess.TimeoutExpired("ffmpeg", 5))
+    )
+    assert transcriber.transcribe(path, FieldName.REASON) == "lokal"
+    connect.assert_not_called()
+    transcriber.fallback.transcribe.assert_called_once_with(path, FieldName.REASON)
+    assert path.read_bytes() == original
+
+
+def test_commander_size_limit_includes_resampled_audio(commander_call, monkeypatch):
+    transcriber, path, connect = commander_call
+    # The input fits, but the resampled PCM plus its WAV header is one byte too large.
+    monkeypatch.setattr("kienzlefon.worker.COMMANDER_AUDIO_LIMIT", 44 + 1600 * 2 - 1)
+    convert = MagicMock()
+    monkeypatch.setattr("subprocess.run", convert)
+    assert transcriber.transcribe(path, FieldName.REASON) == "lokal"
+    convert.assert_not_called()
+    connect.assert_not_called()
+    transcriber.fallback.transcribe.assert_called_once_with(path, FieldName.REASON)
+
+
 def test_commander_outage_falls_back_with_the_original_audio_and_field(app_config, tmp_path, monkeypatch):
     app_config.source.write_text(app_config.source.read_text().replace('commander_ip = ""', 'commander_ip = "192.0.2.42"'))
     wav = tmp_path / "namen.wav"

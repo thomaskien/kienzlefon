@@ -111,15 +111,14 @@ def test_stored_phone_grants_are_inert_until_explicit_switch(server):
                       "desk": {"extension": "201", "permissions": ["read", "transfer"]}}
         link.update(directory_mode=False, directory_allowed=False, requested=old_grants, approved=old_grants)
     old = send(server, "connection")[1]
-    assert old["clients"] == [desk("laptop", "", ("routing",))]
-    assert server.links.overview(server.config)[0]["requested"] == old["clients"]
+    assert old["clients"] == []
+    assert "requested" not in server.links.overview(server.config)[0]
     assert send(server, "state?client_id=laptop")[0] == 403
     assert send(server, "directory", extra_headers=PREVIEW)[0] == 403
     server.links.administer(server.config, "approve", old["installation_id"], old["revision"],
-                            list(RIGHTS), old["clients"], directory_allowed=True)
+                            list(RIGHTS), directory_allowed=True)
     persisted = json.loads(server.links.path.read_text())["entries"][old["installation_id"]]
-    for field in ("requested", "approved"):
-        assert persisted[field] == {"laptop": {"extension": "", "permissions": ["routing"]}}
+    assert "requested" not in persisted and "approved" not in persisted
     rev = send(server, "connection")[1]["revision"]
     switch = dict(revision=rev, phone_access=MODE)
     assert send(server, "connection", switch)[0] == 409
@@ -132,15 +131,15 @@ def test_stored_phone_grants_are_inert_until_explicit_switch(server):
     assert send(server, "connection", switch)[0] == 409
     server.plant.channels = lambda: {}
     status, new = send(server, "connection", switch)
-    assert status == 200 and new["clients"] == [desk("laptop", "", ("routing",))]
-    assert send(server, "routing/workplaces")[1]["client_ids"] == ["laptop"]
+    assert status == 200 and new["clients"] == []
+    assert send(server, "routing/access")[1]["granted"]
     assert send(server, "state?client_id=laptop")[0] == 400
     assert phone(server, headers(server))[0] == 200
     assert send(server, "connection", dict(revision=new["revision"], clients=[desk()]))[0] == 400
     server.links.administer(server.config, "approve", old["installation_id"], new["revision"],
-                            list(RIGHTS), new["clients"], directory_allowed=False)
+                            list(RIGHTS), directory_allowed=False)
     assert phone(server, headers(server))[0] == 403
-    assert send(server, "routing/workplaces")[1]["client_ids"] == ["laptop"]
+    assert send(server, "routing/access")[1]["granted"]
 
 
 def test_code_and_restricted_service_grants(server):

@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.2
+Version: 3.2.3
 
 - 2.4.4: G.722-Fix fuer KI-Endpunkte in Installation und Updates dauerhaft uebernommen.
 - 2.4.3: Separate Kokoro-Python-Laufzeit fuer Systeme mit Python 3.13 ergaenzt.
@@ -49,13 +49,13 @@ direkt in der Praxis abgelegt oder verschlüsselt zur Abholung bereitgestellt.
 
 Demo-Server: https://kienzlefon.de
 
-**Version 3.2.2** · [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) · [Kopplung mit T2med](docs/CONTROL-V2-3.2.md) · [Telefonie und Middleware](docs/TELEFONIE-3.0.md) · [Änderungen](CHANGELOG.md) · [Installation](#installation)
+**Version 3.2.3** · [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) · [Kopplung mit T2med](docs/CONTROL-V2-3.2.md) · [Telefonie und Middleware](docs/TELEFONIE-3.0.md) · [Änderungen](CHANGELOG.md) · [Installation](#installation)
 
 Im Webadmin lassen sich SIP-Telefone und Nebenstellen mit externem Ziel anlegen, bearbeiten und entfernen. Die Hauptnummer aus Kienzlefax und weitere Eingangsnummern lassen sich einzeln auf den normalen Eingang, die Warteschlange, die priorisierte Warteschlange, ROT oder eine Nebenstelle legen.
 
 Bei der Einrichtung und im Konfigurationsmenü bietet der Installer die lokale Verwaltung der Rufgruppen Normal und ROT an. Im Admin-Menü stehen danach die aktuelle Teilnahme, die Standardbesetzung und die Freigaben für App und Middleware zur Verfügung. Der lokale Steuerungsdienst bindet sich bei der Ersteinrichtung an Loopback.
 
-Unter **Rufgruppen** lassen sich Geräte umbenennen und die Rechte zum An- und Abmelden je Nebenstelle für Normal und ROT festlegen. Die Einrichtung des Schaltzugangs ist unter [Anlagensteuerung](docs/ANLAGENSTEUERUNG.md) beschrieben.
+Unter **Rufgruppen** lassen sich Geräte umbenennen und die Rechte zum An- und Abmelden je Nebenstelle für Normal und ROT festlegen. Die gekoppelte Installation braucht unter **T2med · Control v2** die Freigabe für Rufgruppen. Sie gilt für alle Nutzer der Praxis-App, auch ohne gewähltes Telefon oder GDT-Zuordnung. [Einrichtung und Umstieg](docs/ANLAGENSTEUERUNG.md)
 
 Die Hauptnummer für Begrüßung und IVR stammt aus der eingehenden Telefonieleitung der Kienzlefax-Basis. Im Kienzlefon-Menü werden davon getrennte Direktnummern für Praxisqueue und ROT vergeben. Bei 1&1 kann der Registrar frühere Kontakte bis zum Ablauf ihrer Registrierung führen. Der Installer meldet andere Geräte nicht ab.
 
@@ -321,7 +321,7 @@ wget -O kienzlefon-installieren.sh https://kienzlefon.de/kienzlefon-installieren
 sudo bash ./kienzlefon-installieren.sh
 ```
 
-Kienzlefon 3.2.2 unterstützt die [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) des Universalinstallers ab 1.13. Nach dem Paketbau `kienzlefon-3.2.2.tar.gz` und die gewählten Modularchive in `pakete/` neben den Universalinstaller legen. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` die Archive kontrollieren.
+Kienzlefon 3.2.3 unterstützt die [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) des Universalinstallers ab 1.13. Nach dem Paketbau `kienzlefon-3.2.3.tar.gz` und die gewählten Modularchive in `pakete/` neben den Universalinstaller legen. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` die Archive kontrollieren.
 
 ### Als zweite Komponente nach Kienzlefax
 
@@ -353,8 +353,8 @@ Telepraxis-Demowebseite bleiben ausserhalb des Pakets.
 Nach dem Paketbau auf dem Linux-Server in einem frischen Verzeichnis die SHA-256-Prüfsumme vergleichen und den beiliegenden Installer starten.
 
 ```bash
-sha256sum -c kienzlefon-3.2.2.tar.gz.sha256 &&
-tar -xzf kienzlefon-3.2.2.tar.gz &&
+sha256sum -c kienzlefon-3.2.3.tar.gz.sha256 &&
+tar -xzf kienzlefon-3.2.3.tar.gz &&
 sudo bash kienzlefon/kienzlefon-installer.sh
 ```
 
@@ -382,8 +382,13 @@ Der Installer speichert ihn neben der Anlagen-TOML in
 `commander-token-<IP-Adresse>` mit Dateimodus `0600`. Der Worker liest den
 Token für die jeweilige IP bei jeder Anfrage. Audio und Token werden im
 Praxisnetz über die bestehende HTTP-Verbindung auf Port 8185 übertragen.
-Bei einem Ausfall des Commanders oder abgelehnter Anmeldung übernimmt lokales
-CPU-Whisper. Für Namen, Medikamente und andere Angaben lassen sich getrennte
+Kienzlefon zeichnet Anrufer im Sprachmenü und beim Kurzrückruf direkt mit
+16 kHz auf. Der Commander erhält die PCM-WAV-Datei mit 16 Bit und einem Kanal
+unverändert. Nur für ältere 8-kHz-Aufnahmen rechnet Kienzlefon eine Kopie
+im Arbeitsspeicher auf 16 kHz um. Bei Fehlern während der Umrechnung, bei
+abgelehnter Anmeldung oder bei einem Ausfall des Commanders verarbeitet
+das lokale CPU-Whisper die Originalaufnahme.
+Für Namen, Medikamente und andere Angaben lassen sich getrennte
 Whisper-Modelle verwenden.
 
 Bei aktivierter Kienzlefon-AI-Anbindung fragt der Installer die Anzahl der

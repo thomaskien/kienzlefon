@@ -9,16 +9,16 @@ import pytest
 
 from kienzlefon import control_transition as transition, directory, directory_admin, middleware
 from kienzlefon.config import load_config
-from kienzlefon.control_api import encode_credentials
 from kienzlefon.control_link import sha
 from kienzlefon.webadmin import _set_toml_value
-from tests.test_control31 import cfg, server, service, headers, pair, routing, send
+from tests.test_control31 import cfg, server, service, headers, pair, send
 
 
 def test_removed_routes_and_old_bearer_are_inert(server):
     base = server.config.source.parent
-    middleware.private_write(base / "call-identities.json", encode_credentials({
-        "t2med-phone": (sha("c" * 64), {"laptop"}), "t2med-directory": (sha("d" * 64), set())}))
+    middleware.private_write(base / "call-identities.json", json.dumps({"schema_version": 1, "identities": [
+        {"id": "t2med-phone", "token_sha256": sha("c" * 64), "allowed_clients": ["laptop"]},
+        {"id": "t2med-directory", "token_sha256": sha("d" * 64), "allowed_clients": []}]}))
     middleware.private_write(base / "t2med-pairing.json", json.dumps({
         "pbx_id": "praxis", "state": "committed",
         "clients": {"laptop": {"extension": "300", "permissions": ["read", "dial"]}}}))
@@ -70,7 +70,7 @@ def test_admin_add_and_remove_300_while_retaining_other_stations(server, tmp_pat
     source = cfg.source
     etc = tmp_path / "asterisk"
     etc.mkdir()
-    pair(server, [routing("laptop")])
+    pair(server)
     before = headers(server)
     start = cfg.directory.phones["201"]
     # Simulate residual files. Their contents must never be used for selecting a phone.
@@ -100,7 +100,7 @@ def test_admin_add_and_remove_300_while_retaining_other_stations(server, tmp_pat
         server._current_config()
         assert server.config.directory.phones["201"] == start
         assert send(server, "state?extension=201", extra_headers=before)[0] == 200
-        assert send(server, "connection")[1]["clients"] == [routing("laptop")]
+        assert send(server, "routing/access")[1]["granted"]
 
     change(action="save_phone", phone=dict(create=False, extension="300", label="Hausbesuch Süd"))
     change(action="save_phone", phone=dict(create=False, extension="300", mobile="01716543211"))
@@ -119,7 +119,7 @@ def test_admin_has_no_phone_bindings():
     php = Path("webinterface/admin.php").read_text()
     for obsolete in ("Arbeitspl", "workplace", "t2med-pairing", "repair_t2med", "enable_calls", "client_id"):
         assert obsolete not in php
-    assert "data-routing-grant" in php and "directory_allowed" in php
+    assert "data-routing-grant" not in php and "directory_allowed" in php
 
 
 @pytest.mark.parametrize("reply", ["", "1 active channel\n0 active calls", "0 active channels\n1 active call"])
@@ -145,12 +145,12 @@ def test_activate_existing_control_uses_previous_id(app_config, tmp_path):
 
 
 def test_removed_extension_never_enables_a_suspended_routing_grant(server):
-    info = pair(server, [])
+    info = pair(server, [], ["directory", "read"])
     with server.links.transaction(server.config) as raw:
         entry = raw["entries"][info["installation_id"]]
         mixed = {"previous": {"extension": "444", "permissions": ["read", "routing"]}}
         entry.update(requested=mixed, approved=mixed, checks={"state/previous": 1})
     current = send(server, "connection")[1]
-    assert not current["clients"] and current["pending"] == ["previous"]
-    assert send(server, "routing/workplaces")[1]["client_ids"] == []
+    assert not current["clients"] and not current["pending"]
+    assert not send(server, "routing/access")[1]["granted"]
     assert send(server, "state?extension=300", extra_headers=headers(server, "300"))[0] == 200

@@ -229,7 +229,7 @@ def dialog(path, required):
         print("SHA-256-Zertifikatfingerabdruck", opts["fingerprint"])
     if not old or yes("Einen weiteren Kopplungscode ausgeben?", False):
         flags = {"directory": "Übersicht", "read": "Gespräche lesen", "dial": "Wählen",
-                 "transfer": "Vermitteln", "routing": "Rufgruppen schalten", "live": "Live-Zähler",
+                 "transfer": "Vermitteln", "routing": "Rufgruppen für alle Nutzer der Praxis-App schalten", "live": "Live-Zähler",
                  "statistics": "Anrufstatistik"}
         scopes = [k for k in RIGHTS if yes("Freigabe für " + flags[k] + "?", True)]
         allow = {"directory", "read"} <= set(scopes) and yes(
@@ -259,10 +259,6 @@ def overview(cfg, directory):
         return None
     options = private_json(target) if target.exists() else {}
     entries = Links(directory).overview(cfg)
-    for entry in entries:
-        entry.pop("clients")
-        entry["routing_requested"] = sorted(row["client_id"] for row in entry.pop("requested"))
-        entry["routing_approved"] = sorted(row["client_id"] for row in entry.pop("approved"))
     return dict(options=options, interfaces=interfaces(),
                 ready=bool(options and receipt(directory, options)), network_revision=digest(options),
                 entries=entries, pbx_id=cfg.control_api.pbx_id,
@@ -372,16 +368,11 @@ def admin(cfg, directory, job, etc):
             raise ValueError("Bitte die Übernahme durch T2med ausdrücklich bestätigen.")
         retire(cfg, directory, job["installation_id"], job["revision"], etc)
         return
+    if "routing_ids" in job or "clients" in job:
+        raise ValueError("Veraltete Freigabe. Bitte die Zugänge aktualisieren.")
     if action in {"block", "unblock", "revoke"} or (action == "approve" and "changes" in job):
-        if "clients" in job or not isinstance(job.get("changes", {}), dict):
+        if not isinstance(job.get("changes", {}), dict):
             raise ValueError("Ungültige Freigabe.")
         links.administer(cfg, action, job["installation_id"], None, web_changes=job.get("changes", {}))
         return
-    routing = None
-    if action == "approve":
-        if "clients" in job or not isinstance(job.get("routing_ids"), list):
-            raise ValueError("Veraltete Freigabe. Bitte die Zugänge aktualisieren.")
-        routing = [dict(client_id=key, extension="", permissions=["routing"]) for key in job["routing_ids"]]
-    links.administer(cfg, action, job["installation_id"], job["revision"], job.get("permissions"), routing,
-                     job.get("directory_allowed"))
-
+    raise ValueError("Veraltete Freigabe. Bitte die Zugänge aktualisieren.")

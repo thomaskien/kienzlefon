@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 3.2.2
+# Version: 3.2.3
 # Changelog:
 # - 2.4.4: KI-Endpunkte dauerhaft auf G.722 mit lokaler Codec-Praeferenz festgelegt.
 # - 2.4.0: Lautlosen AI-Neuversuch ueber Taste 0 im klassischen Hauptmenue ergaenzt.
@@ -213,7 +213,7 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
         )
     )
     return f"""; kienzlefon
-; Version: 3.2.2
+; Version: 3.2.3
 ; Changelog:
 ; - 2.4.4: Nur KI-Endpunkte nutzen G.722 und local_first fuer beide Anrufrichtungen.
 ; - 2.3: PJSIP-Endpunkte fuer den lokalen Handoff-Pfad freigegeben.
@@ -500,7 +500,8 @@ exten => s,1,NoOp(Kienzlefon IVR)
  same => n,Set(AGISIGHUP=no)
  same => n,Set(AGIEXITONHANGUP=no)
  same => n,Answer()
- same => n,AGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,/etc/kienzlefon/kienzlefon.toml)
+ same => n,Set(EAGI_AUDIO_FORMAT=slin16)
+ same => n,EAGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,/etc/kienzlefon/kienzlefon.toml)
  same => n,Hangup()
 
 [kienzlefon-entry]
@@ -532,7 +533,10 @@ exten => s,1,NoOp(Kienzlefon vollstaendiger Eingang 8800)
 [kienzlefon-classic-menu]
 exten => s,1,NoOp(Kienzlefon klassisches Hauptmenue)
  same => n,Set(KZF_IVR_AI_REQUESTED=0)
- same => n,AGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,/etc/kienzlefon/kienzlefon.toml,--phase,menu,--initial-digit,${{KZF_IVR_INITIAL_DIGIT}})
+ same => n,Set(AGISIGHUP=no)
+ same => n,Set(AGIEXITONHANGUP=no)
+ same => n,Set(EAGI_AUDIO_FORMAT=slin16)
+ same => n,EAGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,/etc/kienzlefon/kienzlefon.toml,--phase,menu,--initial-digit,${{KZF_IVR_INITIAL_DIGIT}})
  same => n,GotoIf($["${{KZF_IVR_AI_REQUESTED}}"!="1"]?done)
  same => n,GotoIf($["${{KZF_AI_HANDOFF_DONE}}"="1"]?retry-menu)
  same => n,GotoIf($["{ai_enabled}"="1"]?ai-shortcut:retry-menu)

@@ -43,7 +43,7 @@ def test_render_keeps_red_phone_as_dedicated_endpoint(app_config) -> None:
     assert "Set(QUEUE_PRIO=100)" in extensions
     assert "Queue(kienzlefon-sonder,r)" in extensions
     assert (
-        "AGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,"
+        "Set(EAGI_AUDIO_FORMAT=slin16)\n same => n,EAGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,--config,"
         "/etc/kienzlefon/kienzlefon.toml)\n same => n,Hangup()"
     ) in extensions
     assert "exten => 777,1,Answer()" in extensions
@@ -51,6 +51,21 @@ def test_render_keeps_red_phone_as_dedicated_endpoint(app_config) -> None:
     assert "Playback(kienzlefon/blocked_destination)" in extensions
     assert "exten => _XXX,1" in extensions
     assert "exten => _XXX.,1" in extensions
+
+
+def test_all_recording_routes_use_eagi_with_wideband_audio(app_config):
+    config = replace(app_config, ivr=replace(app_config.ivr, contact_mode="callback"))
+    dialplan = render_extensions(config)
+    for context in ("kienzlefon-in", "kienzlefon-classic-menu", "kzf-callback"):
+        route = dialplan.split(f"[{context}]\n", 1)[1].split("\n[", 1)[0]
+        assert "Set(AGISIGHUP=no)" in route
+        assert "Set(AGIEXITONHANGUP=no)" in route
+        assert (
+            "Set(EAGI_AUDIO_FORMAT=slin16)\n"
+            " same => n,EAGI(/opt/kienzlefon/venv/bin/kienzlefon-agi,"
+        ) in route
+    assert dialplan.count("EAGI(") == 3
+    assert ",AGI(/opt/kienzlefon/venv/bin/kienzlefon-ansagen-ivr," in dialplan
 
 
 def test_special_queue_rings_all_normal_and_selected_additional_phones(app_config) -> None:

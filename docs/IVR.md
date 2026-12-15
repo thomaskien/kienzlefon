@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.2
+Version: 3.2.3
 Changelog:
 - 2.4.0: Ansagenmodi, AI-Shortcut im Hauptmenue und zeitabhaengigen Abschluss dokumentiert.
 - 1.8.3: Fortsetzung aller Feldaufnahmen trotz schweigend uebersprungener Felder dokumentiert.
@@ -57,6 +57,11 @@ Außerhalb der Telefonzeiten beginnt nach zwei Durchläufen ohne gültige Auswah
 
 ## Aufnahmen
 
+Kienzlefon speichert die Anruferaufnahmen einschließlich der kurzen Rückrufe
+direkt als WAV mit 16 kHz, 16 Bit und einem Kanal. Bei einer durchgängigen
+G.722-Verbindung bleibt die höhere Sprachqualität erhalten. Bei einem
+schmalbandigen Anruf bleibt die Qualität durch die Verbindung begrenzt.
+
 Vorname, Nachname und Geburtsdatum werden getrennt aufgenommen. Das
 Geburtsdatum wird als Tag, Monat und Jahr abgefragt und ohne Interpretation als
 Whisper-Text uebernommen. Eine Telefonnummer wird nur aufgenommen, wenn keine
@@ -77,11 +82,10 @@ aufgenommen. Der Worker verarbeitet alle vorhandenen Aufnahmen; leere
 Einzeltranskripte erzeugen keinen technischen Fehler und blockieren keine
 spaeteren Inhalte. Im fertigen JSON bleiben nicht genannte Felder leer.
 
-Eine laengere Stille beendet standardmaessig die Aufnahme. Zusaetzlich beendet
-jede DTMF-Taste die aktuelle Aufnahme. Die Taste wird verbraucht. Asterisk
-behaelt mit der Record-Option `k` auch beim Auflegen alle bis dahin
-geschriebenen Audiodaten. Die Aufnahme startet ohne Signalton unmittelbar nach
-der jeweiligen Feldansage.
+Die Aufnahme startet ohne Signalton unmittelbar nach der jeweiligen Feldansage.
+Sie endet bei der konfigurierten Stille, nach der Höchstdauer oder durch eine
+beliebige DTMF-Taste. Diese Taste wird verbraucht. Beim Auflegen schließt
+Kienzlefon die WAV-Datei mit den bis dahin empfangenen Sprachdaten ab.
 
 Wird aufgelegt, bevor eine verwertbare Aufnahme entstanden ist, wird kein
 leerer Vorgang ausgegeben. Bereits vorhandene Aufnahmen bleiben erhalten.

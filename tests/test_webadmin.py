@@ -63,7 +63,7 @@ def test_commander_web_settings_apply_to_running_transcriber(app_config, tmp_pat
     local = MagicMock()
     local.transcribe.return_value = "lokal"
     audio = tmp_path / "synthetisch.wav"
-    audio.write_bytes(b"synthetische Aufnahme")
+    audio.write_bytes(Path("kienzlefon/asr-sprachprobe.wav").read_bytes())
     transcriber = CommanderTranscriber(app_config, local)
     connect = MagicMock()
     response = connect.return_value.getresponse.return_value.__enter__.return_value
@@ -240,7 +240,7 @@ def test_export_state_contains_only_sanitized_web_values(app_config, tmp_path: P
     }
     assert state["product"] == {
         "name": "kienzlefon.de",
-        "version": "3.2.2",
+        "version": "3.2.3",
         "author": "Dr. Thomas Kienzle",
         "url": "https://kienzlefon.de",
     }
@@ -932,7 +932,7 @@ def test_separate_installer_and_php_have_valid_syntax() -> None:
         )
         assert "No syntax errors" in result.stdout
     installer = Path("kienzlefon-webinterface-installer.sh").read_text(encoding="utf-8")
-    assert 'VERSION="3.2.2"' in installer
+    assert 'VERSION="3.2.3"' in installer
     assert '--from-main-installer) confirmed="y"' in installer
     assert "d ${RUNTIME_DIR}/audio 0750 root ${WEB_GROUP} -" in installer
     assert "DirectoryNotEmpty=${RUNTIME_DIR}/inbox" in installer
@@ -1108,7 +1108,7 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
         }}},
         "product": {
             "name": "kienzlefon.de",
-            "version": "3.2.2",
+            "version": "3.2.3",
             "author": "Dr. Thomas Kienzle",
             "url": "https://kienzlefon.de",
         },
@@ -1262,7 +1262,7 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
     assert 'data-phone-name="201" maxlength="128" required value="Empfang"' in result.stdout
     assert 'Schaltrechte unter' in result.stdout
     assert "Keine Taste" in result.stdout
-    assert "Kienzlefon 3.2.2" in result.stdout
+    assert "Kienzlefon 3.2.3" in result.stdout
     assert "kienzlefon.de" in result.stdout
     assert "Dr. Thomas Kienzle" in result.stdout
     assert "Genau diese Ansage aufnehmen" in result.stdout
@@ -1332,7 +1332,7 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
     control_setup.enable_local(load_config(source), "test-pbx")
     config = load_config(source)
     control_setup.ensure_credentials(config)
-    control_setup.register(config, "middleware", ["empfang-1"], tmp_path / "test.token")
+    control_setup.register(config, "middleware", tmp_path / "test.token")
     worker = _worker(config, tmp_path)
     journal = Journal(tmp_path / "control")
     plant = Plant()
@@ -1362,7 +1362,7 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
     _queue(worker, "a" * 32, {**action, "config_hash": state["config_hash"]})
     worker.run_once()
     config = load_config(source)
-    assert config.routing_policy.routing_allowlist == ("platz-2",)
+    assert "routing_allowlist" not in source.read_text()
     assert "workplace_" not in source.read_text()
     controller.refresh(config)
     controller.set_local_member(config, controller.view(config, journal.load()["epoch"])[0]["revision"], "normal", "201", False)
@@ -1387,7 +1387,7 @@ def test_routing_admin_saves_shared_name_and_scope_without_changing_members(app_
     updated = load_config(source)
     grants = updated.routing_policy.members["201"]["normal"]
     assert grants.can_enable and not grants.can_disable
-    assert updated.routing_policy.routing_allowlist == ("platz-2",)
+    assert "platz-2" not in source.read_text()
     assert updated.phone_names == saved.phone_names and updated.routing_policy.remote_enabled
     original = source.read_bytes()
     for index, names in enumerate(({"201": " "}, {"201": "Empfang\nEG"}, {"11111111": "Fremd"}), start=1):

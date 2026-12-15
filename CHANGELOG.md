@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.2
+Version: 3.2.3
 Changelog:
 - 2.4.1: Kokoro-Thorsten als Standard fuer lokale Ansagen ergaenzt.
 - 2.4.0: Webinterface integriert, Anrufsbaum und Super-Priority-Notfallweg freigegeben.
@@ -34,6 +34,11 @@ Changelog:
 -->
 
 # Changelog
+
+## 3.2.3
+
+- Normal und ROT lassen sich aus der Praxis-App ohne gewähltes Telefon und ohne GDT-Zuordnung schalten. Das Dienstrecht der gekoppelten Installation gilt für alle App-Nutzer. Beim Update entfallen auch bisher leere oder eingeschränkte Arbeitsplatzlisten. Der zentrale Schalter, die Rechte je Nebenstelle und Richtung und der Schutz des letzten Gruppenmitglieds bleiben wirksam. [Umstieg und Schnittstelle](docs/ANLAGENSTEUERUNG.md)
+- Das Sprachmenü und die Kurzrückrufe nehmen Anrufer direkt mit 16 kHz auf. So bleibt die Sprachqualität einer G.722-Verbindung für den Commander, die lokale Spracherkennung und die optionalen WAV-Anhänge erhalten. Nur ältere 8-kHz-Aufnahmen rechnet Kienzlefon für den Commander im Arbeitsspeicher um. Bei Fehlern verarbeitet Whisper die Originalaufnahme lokal.
 
 ## 3.2.2
 

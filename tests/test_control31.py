@@ -45,7 +45,7 @@ def cfg(app_config, tmp_path):
     app_config.source.write_text(_set_toml_value(text, "anrufstatistik", "pbx_id", "praxis"))
     cfg = load_config(app_config.source)
     middleware.private_write(cfg.control_api.credentials_file,
-                             encode_credentials({"t2med-counters": (sha("b" * 64), set())}))
+                             encode_credentials({"t2med-counters": sha("b" * 64)}))
     return cfg
 
 
@@ -107,7 +107,9 @@ def headers(service, ext="201"):
 def pair(service, clients=None, scopes=RIGHTS):
     calls = {"directory", "read"} <= set(scopes)
     code = service.links.issue(service.config, list(scopes), directory_allowed=calls)
-    body = dict(code=code, token_sha256=sha("a" * 64), clients=[routing()] if clients is None else clients)
+    body = dict(code=code, token_sha256=sha("a" * 64))
+    if clients is not None:
+        body["clients"] = clients
     if calls:
         body["phone_access"] = {"mode": "directory"}
     status, data = send(service, "pair", body, "")
@@ -162,7 +164,9 @@ def test_one_key_full_service_and_legacy_coexistence(server):
     for route in ("plant/capabilities", "plant/state", "routing/workplaces"):
         code, result = send(server, route)
         assert code == 200 and result["schema_version"] == 1
-    assert send(server, "routing/workplaces")[1]["client_ids"] == ["desk"]
+    assert connected["clients"] == connected["pending"] == []
+    assert send(server, "routing/workplaces")[1] == dict(
+        schema_version=1, pbx_id="praxis", remote_enabled=False, mode="selected", client_ids=[])
     assert send(server, "directory")[1]["revision"] == connected["revision"]
     assert send(server, "state?extension=201", extra_headers=headers(server))[1]["revision"] == connected["revision"]
     assert send(server, "state?client_id=anonymous")[0] == 400
@@ -176,20 +180,12 @@ def test_one_key_full_service_and_legacy_coexistence(server):
     assert not send(server, "connection")[1]["available"]
 
 
-def test_revocation_and_no_implicit_expansion(server):
-    base = pair(server, [])
-    key = base["installation_id"]
-    request = dict(revision=base["revision"], clients=[routing(), routing("home")])
-    code, result = send(server, "connection", request)
-    assert code == 200 and result["pending"] == ["desk", "home"] and not result["clients"]
-    assert send(server, "connection", request)[0] == 409
-    assert send(server, "state?extension=300", extra_headers=headers(server, "300"))[0] == 200
-    server.links.administer(server.config, "approve", key, result["revision"], list(RIGHTS), [routing("home")])
-    data = send(server, "connection")[1]
-    assert data["pending"] == ["desk"] and data["clients"] == [routing("home")]
-    code, data = send(server, "connection", dict(revision=data["revision"], clients=[]))
-    assert code == 200 and not data["clients"]
-    assert send(server, "routing/workplaces")[1]["client_ids"] == []
+def test_old_sync_disabled_and_revocation(server):
+    data = pair(server, [])
+    key = data["installation_id"]
+    for rows in ([], [routing(), routing("home")]):
+        assert send(server, "connection", dict(revision=data["revision"], clients=rows))[0] == 400
+    assert send(server, "connection") == (200, data)
     assert send(server, "state?extension=300", extra_headers=headers(server, "300"))[0] == 200
     for action, expected in (("block", 401), ("unblock", 200), ("revoke", 401)):
         server.links.administer(server.config, action, key, data["revision"])
@@ -333,7 +329,7 @@ def test_old_phone_grants_refused_in_pair_sync_and_admin(server):
     assert send(server, "connection", dict(revision=info["revision"], clients=[desk()]))[0] == 400
     with pytest.raises(ControlError):
         server.links.administer(server.config, "approve", info["installation_id"], info["revision"],
-                                list(RIGHTS), [desk()])
+                                web_changes={"clients": [desk()]})
     assert send(server, "connection")[1] == info
 
 
@@ -393,34 +389,38 @@ def test_webadmin_authorization_and_refresh(service, tmp_path, monkeypatch):
 
 def test_admin_only_exposes_independent_group_rights(server, tmp_path):
     cfg = server.config
-    info = pair(server, [routing("team")])
+    info = pair(server)
     journal = server.journal.directory
     snapshot = listener.overview(cfg, journal)
     account, = snapshot["entries"]
     assert "client_id" not in json.dumps(account)
-    assert account["routing_requested"] == account["routing_approved"] == ["team"]
+    assert not account.keys() & {"pending", "clients", "routing_requested", "routing_approved"}
+    assert "routing" in account["permissions"]
     job = dict(operation="approve", installation_id=info["installation_id"], revision=info["revision"],
                network_revision=snapshot["network_revision"], permissions=list(RIGHTS), directory_allowed=True)
     with pytest.raises(ValueError):
         listener.admin(cfg, journal, dict(job, clients=[desk()]), tmp_path)
-    listener.admin(cfg, journal, dict(job, routing_ids=[]), tmp_path)
+    with pytest.raises(ValueError):
+        listener.admin(cfg, journal, dict(job, routing_ids=[]), tmp_path)
+    listener.admin(cfg, journal, dict(job, changes={"permissions": {"routing": False}}), tmp_path)
+    assert not send(server, "routing/access")[1]["granted"]
     assert send(server, "connection")[1]["clients"] == []
     assert send(server, "state?extension=300", extra_headers=headers(server, "300"))[0] == 200
 
 
 def test_web_grants_merge_under_lock_without_overwriting_other_rights(server, tmp_path):
     cfg = server.config
-    info = pair(server, [routing("team"), routing("dienst")])
+    info = pair(server)
     journal = server.journal.directory
     def approve(**changes):
         listener.admin(cfg, journal, dict(operation="approve", installation_id=info["installation_id"],
                                           changes=changes, network_revision="old"), tmp_path)
-    approve(routing_ids={"team": False})
+    approve(permissions={"routing": False})
     approve(permissions={"statistics": False})
     approve(directory_allowed=False)
     entry, = listener.overview(cfg, journal)["entries"]
-    assert entry["routing_approved"] == ["dienst"] and not entry["directory_allowed"]
-    assert "statistics" not in entry["permissions"] and "routing" in entry["permissions"]
+    assert not entry["directory_allowed"]
+    assert "statistics" not in entry["permissions"] and "routing" not in entry["permissions"]
     for fields in ({"routing_ids": {"unknown": True}}, {"permissions": {"*": True}},
                    {"directory_allowed": "true"}, {"permissions": {"routing": 1}}):
         with pytest.raises(ControlError):

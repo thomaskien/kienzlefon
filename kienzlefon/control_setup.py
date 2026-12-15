@@ -19,11 +19,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from .config import AppConfig, load_config
-from .control_api import STATE_DIR, credentials, encode_credentials, permits_queued_request, private_read, read_ami
+from .control_api import SERVICE_ID, STATE_DIR, credentials, encode_credentials, private_read, read_ami
+from .control_link import Links
 from .middleware import manager_inventory, private_write
 from .phone_callerid import apply_names
 from .telephony_ami import AsteriskPlant
-from .telephony_control import CLIENT, Controller, InventoryChanged, Journal, SourceError, _change_policy
+from .telephony_control import Controller, InventoryChanged, Journal, SourceError, _change_policy
 from .telephony_policy import PBX_ID, RoutingPolicy, managed_phones, policy_for
 
 MANAGED = "manager_kienzlefon_control.conf"
@@ -48,8 +49,6 @@ def render_policy(text: str, policy: RoutingPolicy, names: dict[str, str] | None
         if not omit:
             body.append(line)
     encoded = ["[routing_policy]", f"remote_enabled = {str(policy.remote_enabled).lower()}"]
-    if policy.routing_allowlist is not None:
-        encoded.append(f"routing_allowlist = {json.dumps(policy.routing_allowlist)}")
     for extension, routes in policy.export()["members"].items():
         for route, member in routes.items():
             encoded.extend(("", f'[routing_policy.members."{extension}".{route}]'))
@@ -121,11 +120,12 @@ def ensure_credentials(config: AppConfig) -> None:
         token = private_read(token_path, 128).decode("ascii").strip()
         if not re.fullmatch(r"[0-9a-f]{64}", token):
             raise ValueError("Vorhandenes lokales Control-Token ist ungültig")
-        private_write(path, json.dumps({"schema_version": 1, "identities": [{
-            "id": "admin-lokal", "token_sha256": hashlib.sha256(token.encode("ascii")).hexdigest(),
-            "allowed_clients": ["anlagenadmin"],
-        }]}) + "\n")
-    credentials(path)
+        private_write(path, encode_credentials({"admin-lokal": hashlib.sha256(token.encode("ascii")).hexdigest()}))
+    # Retain hashes and IDs. Remove obsolete seat lists during provisioning.
+    identities = credentials(path)
+    existing = json.loads(private_read(path, 65536))
+    if any(entry["allowed_clients"] != [] for entry in existing["identities"]):
+        private_write(path, encode_credentials(identities))
 
 
 def provision(config: AppConfig, etc: Path) -> None:
@@ -182,22 +182,15 @@ def provision(config: AppConfig, etc: Path) -> None:
             os.chown(manager, manager.stat().st_uid, group)
 
 
-def register(config: AppConfig, identifier: str, clients: list[str] | None, token_file: Path) -> None:
-    if not CLIENT.fullmatch(identifier) or (clients is not None and
-            (not clients or any(not CLIENT.fullmatch(client) for client in clients))):
-        raise ValueError("Ungültige Identität oder Schaltkennung")
+def register(config: AppConfig, identifier: str, token_file: Path) -> None:
+    """Issue a legacy read-only credential. Group writes require a v2 installation."""
+    if not SERVICE_ID.fullmatch(identifier):
+        raise ValueError("Ungültige Identität")
     path = config.control_api.credentials_file
     identities = credentials(path) if path.exists() else {}
-    # Rotating without --client keeps the existing ceiling, including a read-only identity.
-    allowed = identities[identifier][1] if clients is None and identifier in identities else (
-        set(clients) if clients is not None else None)
-    if identifier == "t2med-counters":
-        previous = identities.get(identifier, ("", set()))[1]
-        if allowed is None or not allowed.issubset(previous):
-            raise ValueError("Der Statistikzugang kann keine neuen Schaltrechte erhalten")
     token = secrets.token_hex(32)
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-    identities[identifier] = digest, allowed
+    identities[identifier] = digest
     encoded = encode_credentials(identities)
     if len(encoded.encode("utf-8")) > 65536:
         raise ValueError("Fon-Control-Identitätsdatei ist voll")
@@ -219,7 +212,7 @@ def initialize(config: AppConfig) -> None:
     plant = AsteriskPlant(read_ami(config.source.parent / "control-ami.json"))
     try:
         plant.connect()
-        controller = Controller(Journal(STATE_DIR), plant, permits_queued_request)
+        controller = Controller(Journal(STATE_DIR), plant, Links(STATE_DIR).permits)
         for attempt in range(5):
             try:
                 controller.refresh(config)
@@ -270,7 +263,6 @@ def main() -> None:
     sub.add_parser("sync-names")
     token = sub.add_parser("register")
     token.add_argument("--id", required=True)
-    token.add_argument("--client", action="append", help="Zugang auf diese Rufgruppenkennung beschränken (wiederholbar)")
     token.add_argument("--token-file", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -278,7 +270,7 @@ def main() -> None:
         if args.command == "enable-local":
             enable_local(config, args.pbx_id)
         elif args.command == "register":
-            register(config, args.id, args.client, args.token_file)
+            register(config, args.id, args.token_file)
         elif args.command == "initialize":
             initialize(config)
         elif args.command == "preflight":

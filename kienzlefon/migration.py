@@ -94,18 +94,13 @@ def _discard_phone_assignments(text: str) -> str:
     expected = tomllib.loads(text)
     phones = expected.get("telefonie", {}).get("phones", [])
     policy = expected.get("routing_policy", {})
-    if not (any("client_ids" in phone for phone in phones) or {"workplace_ids", "workplace_mode"} & policy.keys()):
+    obsolete = {"workplace_mode", "workplace_ids", "routing_allowlist"}
+    if not (any("client_ids" in phone for phone in phones) or obsolete & policy.keys()):
         return text
     for phone in phones:
         phone.pop("client_ids", None)
-    limit = None
-    if {"workplace_ids", "workplace_mode"} & policy.keys():
-        from .telephony_policy import RoutingPolicy
-        limit = RoutingPolicy.parse(policy).routing_allowlist
-        policy.pop("workplace_ids", None)
-        policy.pop("workplace_mode", None)
-        if limit is not None:
-            policy["routing_allowlist"] = list(limit)
+    for name in obsolete:
+        policy.pop(name, None)
     result = []
     section = None
     for line in text.splitlines(keepends=True):
@@ -113,11 +108,9 @@ def _discard_phone_assignments(text: str) -> str:
             section = line.partition("#")[0].strip()
         if section == "[[telefonie.phones]]" and re.match(r"^\s*client_ids\s*=", line):
             continue
-        if section == "[routing_policy]" and re.match(r"^\s*workplace_(mode|ids)\s*=", line):
+        if section == "[routing_policy]" and re.match(r"^\s*(?:workplace_mode|workplace_ids|routing_allowlist)\s*=", line):
             continue
         result.append(line)
-        if section == "[routing_policy]" and line.strip().startswith("[") and limit is not None:
-            result.append("routing_allowlist = " + json.dumps(policy["routing_allowlist"]) + "\n")
     cleaned = "".join(result)
     # Nonstandard layouts retain their formatting. The runtime ignores old fields.
     try:

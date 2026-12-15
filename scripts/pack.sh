@@ -6,7 +6,7 @@ if [[ $# == 1 && $1 == --pruefen ]]; then
 elif [[ $# == 2 && $1 == --pruefen && $2 == --dateiliste ]]; then
   set -- --pruefen -
 elif [[ $# != 2 || $1 != --output || $2 != /* ]]; then
-  printf 'Aufruf: bash scripts/pack.sh --pruefen [--dateiliste] | --output /absoluter/pfad/kienzlefon-3.2.2.tar.gz\n' >&2
+  printf 'Aufruf: bash scripts/pack.sh --pruefen [--dateiliste] | --output /absoluter/pfad/kienzlefon-3.2.3.tar.gz\n' >&2
   exit 2
 fi
 cd -P -- "$(dirname -- "$0")/.."

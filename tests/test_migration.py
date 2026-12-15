@@ -50,11 +50,11 @@ def test_migration_preserves_routing_choices_and_device_names(tmp_path):
     assert migrate_config(target, template, preserve=True)
     data = tomllib.loads(target.read_text())
     assert data["nebenstellennamen"] == {"201": "Empfang"}
-    assert data["routing_policy"] == {"remote_enabled": True, "routing_allowlist": ["platz-1"]}
+    assert data["routing_policy"] == {"remote_enabled": True}
     assert not migrate_config(target, template)
 
 
-def test_migration_discards_old_phone_ids_but_preserves_empty_routing_limit(tmp_path):
+def test_migration_discards_old_phone_ids_and_empty_routing_limit(tmp_path):
     template = Path("config/kienzlefon.toml.example")
     target = tmp_path / "old.toml"
     raw = template.read_text().replace("[routing_policy]",
@@ -64,8 +64,22 @@ def test_migration_discards_old_phone_ids_but_preserves_empty_routing_limit(tmp_
     assert migrate_config(target, template, preserve=True)
     data = tomllib.loads(target.read_text())
     assert data["telefonie"]["phones"] == [{"extension": "300"}, {"extension": "201"}]
-    assert data["routing_policy"]["routing_allowlist"] == []
+    assert data["routing_policy"] == {"remote_enabled": False}
     assert not migrate_config(target, template, preserve=True)
+
+
+def test_migration_drops_322_routing_allowlists_and_preserves_groups(tmp_path):
+    template = Path("config/kienzlefon.toml.example")
+    target = tmp_path / "old.toml"
+    for ids in ('[]', '["platz-1"]'):
+        raw = template.read_text().replace("[routing_policy]", f"[routing_policy]\nrouting_allowlist = {ids}")
+        raw += '\n[routing_policy.members."300".normal]\ncan_disable = false\n'
+        target.write_text(raw)
+        expected = tomllib.loads(raw)
+        del expected["routing_policy"]["routing_allowlist"]
+        assert migrate_config(target, template, preserve=True)
+        assert tomllib.loads(target.read_text()) == expected
+        assert not migrate_config(target, template, preserve=True)
 
 
 def test_migration_adds_missing_values_without_overwriting(tmp_path: Path) -> None:
