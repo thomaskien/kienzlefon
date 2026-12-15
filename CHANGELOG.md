@@ -37,6 +37,14 @@ Changelog:
 
 ## 3.2.3
 
+Veröffentlicht am 16. Dezember 2026. [Release v3.2.3](https://github.com/thomaskien/kienzlefon/releases/tag/v3.2.3) · [Installationspaket](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.3/kienzlefon-3.2.3.tar.gz) · [SHA-256-Prüfsumme](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.3/kienzlefon-3.2.3.tar.gz.sha256)
+
+**Umstieg von 3.2.2**
+
+Das Paket unterstützt den Universalinstaller ab 1.13 mit [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md). Zuerst Kienzlefon, danach die T2med-Middleware und zuletzt die Praxis-App aktualisieren. Die bestehende Control-v2-Kopplung bleibt erhalten. Die Telefonie kann während des Updates weiterlaufen. Die App kann Rufgruppen schalten, sobald alle drei Module die neue Schnittstelle unterstützen.
+
+**Änderungen gegenüber 3.2.2**
+
 - Normal und ROT lassen sich aus der Praxis-App ohne gewähltes Telefon und ohne GDT-Zuordnung schalten. Das Dienstrecht der gekoppelten Installation gilt für alle App-Nutzer. Beim Update entfallen auch bisher leere oder eingeschränkte Arbeitsplatzlisten. Der zentrale Schalter, die Rechte je Nebenstelle und Richtung und der Schutz des letzten Gruppenmitglieds bleiben wirksam. [Umstieg und Schnittstelle](docs/ANLAGENSTEUERUNG.md)
 - Das Sprachmenü und die Kurzrückrufe nehmen Anrufer direkt mit 16 kHz auf. So bleibt die Sprachqualität einer G.722-Verbindung für den Commander, die lokale Spracherkennung und die optionalen WAV-Anhänge erhalten. Nur ältere 8-kHz-Aufnahmen rechnet Kienzlefon für den Commander im Arbeitsspeicher um. Bei Fehlern verarbeitet Whisper die Originalaufnahme lokal.
 
