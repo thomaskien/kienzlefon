@@ -37,9 +37,21 @@ Changelog:
 
 ## 3.2.2
 
+Veröffentlicht am 15. Dezember 2026. Dieses Release enthält alle unten beschriebenen Zwischenstände ab 3.0. [Release v3.2.2](https://github.com/thomaskien/kienzlefon/releases/tag/v3.2.2) · [Installationspaket](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.2/kienzlefon-3.2.2.tar.gz) · [SHA-256-Prüfsumme](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.2/kienzlefon-3.2.2.tar.gz.sha256)
+
+**Umstieg von 2.7**
+
+- **Installation.** Das Paket unterstützt den Universalinstaller ab 1.13 mit [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md). Nach dem Update bereits geöffnete Webadmin-Seiten einmal neu laden.
+- **Telefonie.** Der Webadmin verwaltet [SIP-Telefone, externe Nebenstellen und Eingangsrufnummern](docs/TELEFONIE-3.0.md). Im [Anrufsbaum](docs/IVR.md) lässt sich eine kurze Rückrufaufnahme direkt oder bei Erreichen einer Warteschlangengrenze anbieten.
+- **Praxis-App.** Für die freie Telefonwahl ist T2med ab 1.8 erforderlich. Bei bisheriger AMI- oder Socket-Kopplung einen neuen Control-v2-Zugang einrichten. Wer bereits Control v2 verwendet, prüft vor dem Update den [Verzeichnismodus](docs/CONTROL-V2-3.2.md#reihenfolge-für-bestandsanlagen). Eine aktive Verzeichniskopplung bleibt erhalten.
+- **Webadmin ohne Kennwort.** Wer den ausdrücklich passwortlos eingerichteten Webadmin erreicht, hat volle Administratorrechte. Den [Zugriff](webinterface/README.md#zugriff-ohne-kennwort) auf vertrauenswürdige Geräte begrenzen.
+
+**Änderungen gegenüber 3.2.1**
+
 - Der Webadmin speichert nur die geänderten Felder. Bei mehreren Änderungen am selben Feld gilt der zuletzt erfolgreich verarbeitete Wert. Andere Änderungen bleiben erhalten.
 - Mehrere Speicheraufträge werden nacheinander verarbeitet. Ein älterer Seitenstand allein führt zu keiner Ablehnung mehr. Eingaben, Rufnummern, Rufgruppen, Zugriffsrechte und der laufende Anlagenbetrieb werden weiterhin geprüft.
 - Der Webadmin aktualisiert die Telefonieübersicht auch bei Änderungen der KienzleFax-Konfiguration.
+- Die erste Eingabe einer Commander-IP lässt den Commander ausgeschaltet, wenn das Häkchen für die Aktivierung leer ist. Ein Token wird nur für die gewählte IP gespeichert oder entfernt.
 
 ## 3.2.1
 
@@ -51,7 +63,6 @@ Changelog:
 
 - [Kurze Rückrufaufnahme](docs/IVR.md) als direktes Ziel, bei voller normaler Warteschlange oder nach einstellbarer Wartezeit. Eigene Ansagen und optionaler Rückruf ohne Nachricht. Neue Einleitung bei geschlossener Telefonzeit.
 - [Control v2](docs/CONTROL-V2-3.2.md) unterstützt nach ausdrücklicher Umstellung die persönliche Telefonwahl aus dem aktuellen Nebenstellenverzeichnis. Rufgruppenrechte bleiben getrennt. Sitzungen und Aufträge sind an die jeweilige Nebenstelleninstanz gebunden.
-
 - Über Control v2 lässt sich eine Mobilnummer direkt als externes Ziel wählen, auch wenn sie bei einer Nebenstelle hinterlegt ist. Die Zuordnung bleibt privat. Die üblichen Wahlsperren gelten weiter.
 
 ## 3.1
@@ -83,7 +94,6 @@ Lokales Testpaket für die gemeinsame Abnahme mit Kienzlefax 3.5.3 und T2med-ast
 - Im Installer und Webadmin lassen sich zusätzliche Eingangsnummern mit fünf Rufzielen einrichten. Auch die von Kienzlefax übernommene Hauptleitung ist im Webadmin bearbeitbar.
 - [Control v2](docs/TELEFONIE-3.0.md) liefert freigegebene Nebenstellen und Gesprächszustände. Die Mobilnummer bleibt in der Basis. Vor Aktivierung eines externen Telefons die Middleware auf v2 umstellen.
 - Der Webadmin listet Sondernummern unten links. 8803 führt direkt mit hoher Priorität in die Praxiswarteschlange und nutzt deren Einstellung für die Wartemusik.
-
 - Im Installer und im Webadministrator lassen sich IP-Adresse und Bearer-Token des Kienzledoku-Commanders konfigurieren. In der Webübersicht kann die Praxis zwischen Commander und lokaler Spracherkennung umschalten.
 - Die lokale Spracherkennung verwendet bei Neuinstallationen und Updates `faster-whisper 1.2.1` mit `PyAV 18.1.1`. Mit PyAV 19 brach die Verarbeitung bereits beim Öffnen der ersten WAV-Datei ab. Betroffen waren Anlagen ohne Commander sowie Anlagen, die bei einem Commander-Ausfall auf lokale Erkennung umschalteten.
 - Beim Start transkribiert der Worker eine mitgelieferte synthetische Sprachprobe lokal. Erst wenn die Erkennung Text liefert, meldet er sich beim Sprachmenü bereit. Das gilt auch bei eingerichtetem Commander.
