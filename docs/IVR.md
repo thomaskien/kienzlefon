@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.3
+Version: 3.2.4
 Changelog:
 - 2.4.0: Ansagenmodi, AI-Shortcut im Hauptmenue und zeitabhaengigen Abschluss dokumentiert.
 - 1.8.3: Fortsetzung aller Feldaufnahmen trotz schweigend uebersprungener Felder dokumentiert.

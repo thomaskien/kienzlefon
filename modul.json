@@ -1,6 +1,6 @@
 {
   "modul": "kienzlefon",
-  "version": "3.2.3",
+  "version": "3.2.4",
   "schnittstelle": 1,
   "installer": "kienzlefon-installer.sh",
   "funktionen": ["telefonanlage", "direktablage", "verschluesselung", "webadministration", "t2med"],

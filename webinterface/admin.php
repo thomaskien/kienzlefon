@@ -1182,6 +1182,12 @@ function submitBook(action, data) {
     return queue({action, ...data});
 }
 
+function lineCapacity(line) {
+    if (line.main) return 'Hauptnummer';
+    if (!line.own_channels) return 'gemeinsame Kanäle';
+    return line.own_channels === 1 ? '1 eigener Kanal' : line.own_channels + ' eigene Kanäle';
+}
+
 function editBook(key, row = {}) {
     const form = document.getElementById('edit-' + key);
     const isPhone = key === 'phones';
@@ -1221,8 +1227,17 @@ function editBook(key, row = {}) {
         const kind = field('kind', 'Telefon', {sip:'SIP-Telefon',external:'Externes Telefon'}, 'sip');
         const mobile = field('mobile', 'Externe Zielrufnummer');
         const numbers = {'':'Praxis-Standard'};
-        directory.lines.filter(line => line.outbound).forEach(line => numbers[line.id] = line.did);
-        field('caller_id', 'Absenderrufnummer', numbers);
+        directory.lines.filter(line => line.outbound).forEach(line => {
+            numbers[line.id] = line.did + ' · ' + lineCapacity(line);
+        });
+        const main = numbers.main ? 'main' : '';
+        const toMobile = field('mobile_caller_id', 'Leitung zum Handy', numbers, row.caller_id ?? main);
+        const caller = field('caller_id', 'Absenderrufnummer', numbers);
+        const phoneHint = makeElement('p', 'Damit der Anruf zum Handy keinen Kanal der Hauptleitung belegt, eine Zusatzleitung mit eigenen Kanälen wählen. Bei Belegung weicht die Anlage nicht auf die Hauptleitung aus.', 'hint');
+        fields.after(phoneHint);
+        const selected = {sip:row.caller_id ?? '', external:row.kind === 'external' ? caller.value : main};
+        if (row.kind !== 'external') toMobile.value = main;
+        caller.onchange = () => { selected[kind.value] = caller.value; };
         const reset = field('reset_password', 'Neues SIP-Passwort erzeugen', 'checkbox');
         let password;
         if (!creating && row.kind === 'sip') {
@@ -1257,6 +1272,10 @@ function editBook(key, row = {}) {
         kind.onchange = () => {
             mobile.required = kind.value === 'external';
             mobile.parentElement.hidden = !mobile.required;
+            toMobile.parentElement.hidden = phoneHint.hidden = !mobile.required;
+            caller.parentElement.firstChild.textContent = mobile.required
+                ? 'Leitung zum Gesprächspartner' : 'Absenderrufnummer';
+            caller.value = selected[kind.value];
             reset.parentElement.hidden = creating || row.kind !== 'sip' || mobile.required;
             if (password) password.parentElement.hidden = mobile.required;
         };
@@ -1280,6 +1299,13 @@ function editBook(key, row = {}) {
         lifetime.max = 86400;
         lifetime.required = true;
         field('outbound', 'Als Absenderrufnummer freigeben', 'checkbox');
+        if (!row.main) {
+            const channels = field('own_channels', 'Eigene Sprachkanäle', 'number', 0);
+            channels.min = 0;
+            channels.max = 2147483647;
+            channels.required = true;
+            fields.after(makeElement('p', '0 teilt die Kanäle der Hauptleitung. Nur bei einem unabhängigen SIP-Anschluss die Anzahl seiner eigenen Kanäle eintragen. Das Limit gilt für eingehende und ausgehende Gespräche zusammen.', 'hint'));
+        }
         field('clear_password', 'Leeres SIP-Passwort verwenden (Telekom)', 'checkbox').onchange = e => {
             input.password.disabled = e.target.checked;
             if (e.target.checked) input.password.value = '';
@@ -1294,6 +1320,7 @@ function editBook(key, row = {}) {
     const read = () => isPhone ? {
         label:input.label.value.trim(), kind:input.kind.value,
         mobile:input.kind.value === 'external' ? input.mobile.value.trim() : '',
+        mobile_caller_id:input.kind.value === 'external' ? input.mobile_caller_id.value : '',
         caller_id:input.caller_id.value,
         reset_password:input.kind.value === 'sip' && input.reset_password.checked
     } : {
@@ -1301,6 +1328,7 @@ function editBook(key, row = {}) {
         password:input.password.value, clear_password:input.clear_password.checked,
         domain:input.domain.value.trim(), outbound_proxy:input.outbound_proxy.value.trim(),
         route:input.route.value, outbound:input.outbound.checked, expiration:Number(input.expiration.value),
+        ...(row.main ? {} : {own_channels:Number(input.own_channels.value)}),
         extension:input.route.value === 'extension' ? input.extension.value : ''
     };
     const initial = read();
@@ -1313,6 +1341,10 @@ function editBook(key, row = {}) {
             if (isPhone) {
                 if ((values.reset_password || (!creating && values.kind !== row.kind)) &&
                     !confirm('Der bisherige Telefonzugang wird ersetzt. Fortfahren?')) return;
+                if (values.kind === 'external' && delta.kind) {
+                    delta.caller_id = values.caller_id;
+                    delta.mobile_caller_id = values.mobile_caller_id;
+                }
                 await submitBook('save_phone', {phone:{extension:input.extension.value.trim(), create:creating, ...delta}});
             } else {
                 await submitBook('save_line', {line:{id:row.id || '', ...delta}});
@@ -1345,7 +1377,8 @@ async function showBook(key) {
         const number = phone ? row.extension : row.did;
         const label = phone ? row.extension + ' · ' + row.label : row.did + (row.main ? ' · Hauptnummer' : '');
         const info = phone ? (row.kind === 'sip' ? 'SIP-Telefon' : 'Extern · ' + row.mobile)
-            : routeLabels[row.route] + (row.extension ? ' ' + row.extension : '');
+            : routeLabels[row.route] + (row.extension ? ' ' + row.extension : '')
+                + (row.own_channels ? ' · ' + lineCapacity(row) : '');
         const item = makeElement('div', '', 'book-row');
         item.append(makeElement('strong', label), makeElement('span', info), bookButton('Bearbeiten', () => editBook(key, row)));
         if (!row.main) item.append(bookButton('Entfernen', async () => {

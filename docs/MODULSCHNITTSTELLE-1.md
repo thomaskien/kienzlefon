@@ -1,4 +1,4 @@
-# Kienzlefon 3.2.3 und Universalinstaller 1.13
+# Kienzlefon 3.2.4 und Universalinstaller 1.13
 
 Der Bash-Einstieg gehört zum Modul `kienzlefon`. Er funktioniert im vollständigen Modulverzeichnis auch ohne Universalinstaller. Für Änderungen sind Linux, root, Bash, Python ab 3.11 und systemd erforderlich. Zum Installieren oder Aktualisieren eine eigene, vollständig entpackte Ausgabe verwenden. Die aktive Installation unter `/opt/kienzlefon` bleibt bis zum Wechsel in Betrieb.
 

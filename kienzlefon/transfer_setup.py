@@ -84,8 +84,15 @@ def verify(config: AppConfig) -> None:
         "kfx-phone-queue": ("kienzlefon-transfer-caller", "b(kienzlefon-transfer-"),
     }
     if config.directory:
+        from .phone_plan import separate_capacity
+        capacity = "kfx_external_capacity"
+        if separate_capacity(config):
+            capacity = "kzf-line-capacity"
+            contexts[capacity] = ("kfx_external_capacity", *(line.endpoint for line in config.directory.lines.values()))
+            if any(line.own_channels for line in config.directory.lines.values()):
+                contexts["kzf-reserve-line"] = ("GROUP_COUNT", "LOCK(", "UNLOCK(")
         contexts.update({"kzf-call": ("KF3Stage", "kzf-dial"), "kzf-transfer": ("returning", "priority_queue"),
-                         "kzf-out": ("kfx_external_capacity", "KZF_DIAL_ALLOWED")})
+                         "kzf-out": (capacity, "KZF_DIAL_ALLOWED")})
     for context, markers in contexts.items():
         output = _cli("dialplan show " + context)
         if not all(marker in output for marker in markers):

@@ -102,6 +102,10 @@ def test_kfx_env_quotes(tmp_path):
 
 @pytest.fixture
 def calls(configured, tmp_path):
+    return setup_calls(configured, tmp_path)
+
+
+def setup_calls(configured, tmp_path):
     cfg = replace(configured, control_api=replace(configured.control_api, enabled=True, pbx_id="praxis"))
     actions = []
     plant = SimpleNamespace(connected=True, sessions=1, _action=lambda action, **kw: actions.append((action, kw)),
@@ -350,3 +354,145 @@ def test_directory_admin_updates_only_submitted_fields(configured):
     book = directory.change(book, "delete_phone", {"extension": "300"})
     with pytest.raises(ValueError):
         save(label="Kein Wiederanlegen")
+
+
+def test_external_defaults_and_legacy_line_selection(configured):
+    import tomllib
+    raw = tomllib.loads(configured.source.read_text())["telefonie"]
+    extra = "did-000000000000"
+    for line in raw["lines"]:
+        line.pop("own_channels", None)
+        if line["id"] == extra:
+            line["outbound"] = True
+    for phone in raw["phones"]:
+        phone.pop("mobile_caller_id", None)
+        if phone["extension"] == "300":
+            phone["caller_id"] = extra
+    book = directory.Directory.parse(raw, {})
+    book.validate(configured)
+    assert book.phones["300"].mobile_caller_id == book.phones["300"].caller_id == extra
+    assert not any(line.own_channels for line in book.lines.values())
+    book = directory.change(book, "save_phone", dict(phone=dict(
+        extension="301", create=True, label="Mobil", kind="external", mobile="01716543211")))
+    book.validate(configured)
+    assert book.phones["301"].mobile_caller_id == book.phones["301"].caller_id == "main"
+    cfg = replace(configured, directory=book)
+    assert "kzf-line-capacity" not in render_extensions(cfg)
+    assert directory.outbound(cfg, "301", to_mobile=True) == directory.outbound(cfg, "301")
+    book = directory.change(book, "save_phone", dict(phone=dict(extension="300", create=False, caller_id="main")))
+    assert book.phones["300"].mobile_caller_id == extra
+    book = directory.change(book, "save_phone", dict(phone=dict(
+        extension="300", create=False, kind="sip", mobile="")))
+    book.validate(configured)
+    assert book.phones["300"].mobile_caller_id == ""
+
+
+@pytest.mark.parametrize("limit", [-1, 1.5, True, "2", None, 2**31])
+def test_invalid_line_capacity(configured, limit):
+    with pytest.raises(ValueError, match="Sprachkanäle"):
+        directory.change(configured.directory, "save_line", dict(
+            line=dict(id="did-000000000000", own_channels=limit))).validate(configured)
+
+
+def test_mobile_route_requires_authorized_line(configured):
+    extra = "did-000000000000"
+    book = configured.directory
+    with pytest.raises(ValueError, match="Zusatzleitungen"):
+        directory.change(book, "save_line", dict(line=dict(id="main", own_channels=1))).validate(configured)
+    for sender in (extra, "unknown", None, [], False):
+        with pytest.raises(ValueError, match="Absenderrufnummer"):
+            directory.change(book, "save_phone", dict(phone=dict(
+                extension="300", create=False, mobile_caller_id=sender))).validate(configured)
+    book = directory.change(book, "save_line", dict(line=dict(id=extra, own_channels=2, outbound=True)))
+    with pytest.raises(ValueError):
+        directory.change(book, "save_phone", dict(phone=dict(
+            extension="201", create=False, mobile_caller_id=extra))).validate(configured)
+    book = directory.change(book, "save_phone", dict(phone=dict(
+        extension="300", create=False, mobile_caller_id=extra)))
+    book.validate(configured)
+    with pytest.raises(ValueError, match="Absenderrufnummer"):
+        directory.change(book, "delete_line", dict(line_id=extra)).validate(configured)
+    with pytest.raises(ValueError, match="Absenderrufnummer"):
+        directory.change(book, "save_line", dict(line=dict(id=extra, outbound=False))).validate(configured)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_separate_mobile_and_destination_channels(configured, tmp_path, reverse):
+    cfg = configured
+    extra = "did-000000000000"
+    book = directory.change(cfg.directory, "save_line", dict(line=dict(id=extra, outbound=True, own_channels=2)))
+    first, second = ("main", extra) if reverse else (extra, "main")
+    book = directory.change(book, "save_phone", dict(phone=dict(
+        create=False, extension="300", mobile_caller_id=first, caller_id=second)))
+    book = directory.change(book, "save_phone", dict(phone=dict(create=False, extension="300", label="Mobil")))
+    book.validate(cfg)
+    cfg.source.write_text(directory.render(cfg.source.read_text(), book, updated_policy(cfg, book)))
+    cfg = load_config(cfg.source)
+    assert cfg.directory == book
+    target = tmp_path / "admin.json"
+    export(cfg, target, False)
+    admin = json.loads(target.read_text())
+    assert next(row for row in admin["phones"] if row["extension"] == "300")["mobile_caller_id"] == first
+    assert next(row for row in admin["lines"] if row["id"] == extra)["own_channels"] == 2
+    api, actions = setup_calls(cfg, tmp_path)
+    status, result = command(api, "POST", "calls", dict(
+        pbx_id="praxis", extension="300", request_id=str(uuid4()), target_type="external", target="02331999999"))
+    assert status == 202
+    assert len(actions) == 1
+    action, fields = actions[0]
+    assert action == "Originate" and fields["Channel"] == "Local/300@kzf-phone/n"
+    mobile, peer = book.lines[first], book.lines[second]
+    assert fields["CallerID"] == mobile.did
+    assert f"__KF3_TRUNK={peer.endpoint}" in fields["Variable"]
+    assert f"__KF3_CLI={peer.did}" in fields["Variable"]
+    assert "01716543210" not in str(actions)
+    assert all(value not in str(result) for value in (mobile.did, peer.did, extra, "01716543210"))
+
+    plan = render_extensions(cfg)
+    def context(name):
+        return plan.split(f"[{name}]\n", 1)[1].split("\n[", 1)[0]
+    handset = context("kzf-phone").split("exten => 300,1,", 1)[1].split("\nexten =>", 1)[0]
+    assert f"Gosub(kzf-line-capacity,{mobile.endpoint},1)" in handset
+    assert f"Set(CALLERID(all)={mobile.did} <{mobile.did}>)" in handset
+    assert f"Dial(PJSIP/491716543210@{mobile.endpoint},30" in handset
+    assert handset.count("Dial(") == 1 and peer.endpoint not in handset
+    assert handset.index('?full)') < handset.index('Dial(') < handset.index('n(full),Hangup(34)')
+    assert "Gosub(kzf-line-capacity,${KF3_TRUNK},1)" in context("kzf-out")
+    assert "Gosub(kzf-line-capacity,${KZF_OUT_ENDPOINT},1)" in context("kienzlefon-outbound")
+    assert f"Gosub(kzf-line-capacity,{book.lines[extra].endpoint},1)" in context("kzf-in-" + extra)
+    routes = context("kzf-line-capacity")
+    assert f"exten => {book.lines[extra].endpoint},1,Gosub(kzf-reserve-line,s,1({extra},2))\n same => n,Return()" in routes
+    assert "exten => kfx-phone-in-endpoint,1,Gosub(kfx_external_capacity,primary-phone,1)" in routes
+    guard = context("kzf-reserve-line")
+    assert "primary-phone" not in guard
+    assert guard.index("LOCK(") < guard.index("GROUP_COUNT(") < guard.index(">=${ARG2}]?unlock)")
+    assert guard.index(">=${ARG2}]?unlock)") < guard.index("Set(GROUP(") < guard.index("UNLOCK(")
+
+
+def test_distinct_capacity_per_connection_and_loaded_plan(configured, monkeypatch):
+    from kienzlefon import transfer_setup
+
+    book = configured.directory
+    for key, limit in (("did-000000000000", 1), ("did-000000000001", 2)):
+        book = directory.change(book, "save_line", dict(line=dict(id=key, own_channels=limit, outbound=True)))
+    book.validate(configured)
+    cfg = replace(configured, directory=book, asterisk=replace(
+        configured.asterisk, main_outbound_endpoint="kfx-phone-out-endpoint", outbound_counts_capacity=False))
+    plan = render_extensions(cfg)
+    assert "kienzlefon-did-000000000000-endpoint,1,Gosub(kzf-reserve-line,s,1(did-000000000000,1))" in plan
+    assert "kienzlefon-did-000000000001-endpoint,1,Gosub(kzf-reserve-line,s,1(did-000000000001,2))" in plan
+    assert "kienzlefon-did-000000000002-endpoint,1,Gosub(kfx_external_capacity,primary-phone,1)" in plan
+    assert "kfx-phone-in-endpoint,1,Gosub(kfx_external_capacity,primary-phone,1)" in plan
+    assert "kfx-phone-out-endpoint,1,Set(KFX_CAPACITY_OK=1)" in plan
+
+    def cli(command):
+        context = command.rsplit(" ", 1)[1]
+        if context == "kfx-phone-queue":
+            return "kienzlefon-transfer-caller b(kienzlefon-transfer-prepare^s^1)"
+        return plan.split(f"[{context}]\n", 1)[1].split("\n[", 1)[0]
+
+    monkeypatch.setattr(transfer_setup, "_cli", cli)
+    transfer_setup.verify(cfg)
+    plan = plan.replace("GROUP_COUNT(active@kzf_line_", "removed(active@kzf_line_")
+    with pytest.raises(ValueError, match="kzf-reserve-line"):
+        transfer_setup.verify(cfg)

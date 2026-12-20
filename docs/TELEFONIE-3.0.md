@@ -8,6 +8,20 @@ Im Webadmin unter **Eingangsrufnummern** die Hauptleitung oder eine zusätzliche
 
 Unter **Nebenstellen** beispielsweise 300 mit Name „Hausbesuch“, Typ „Externes Telefon“, Mobilziel und freigegebener Praxis-Absenderrufnummer anlegen. Die 300 erscheint anschließend automatisch in der App und kann dort als eigenes Telefon gewählt werden. Das Mobilziel bleibt an der Basis. SIP-Passwörter lassen sich im Webadmin auf Anforderung einzeln anzeigen. Die direkte Wahl von jedem internen Telefon benötigt keine App. Ein belegtes Mobilziel erhält kein zweites Angebot. Neue Nebenstellen sind für Normal und ROT auswählbar. Standardteilnahme, aktuelle Teilnahme und Schaltrechte verwaltet das Menü für Rufgruppen. Beim Löschen entfallen die Mitgliedschaften. Bei einem direkten Eingang zur Nebenstelle, einem laufenden Gespräch oder dem letzten aktiven oder letzten Standardmitglied zuerst die Zuordnung ändern bzw. das Gespräch beenden.
 
+## Handy-Nebenstelle mit Zusatzleitung
+
+Bei einer neuen externen Nebenstelle ist für beide Anrufe die Hauptnummer voreingestellt. Beim Einlesen bisheriger Konfigurationen übernimmt Kienzlefon die bisherige Ausgangsleitung für beide Anrufe. Die beiden Einstellungen lassen sich anschließend unabhängig ändern.
+
+1. Im Webadmin unter **Eingangsrufnummern** eine Zusatzleitung mit eigenem SIP-Anschluss einrichten oder bearbeiten. **Als Absenderrufnummer freigeben** aktivieren. Bei **Eigene Sprachkanäle** die Anzahl der vom Anbieter separat bereitgestellten Kanäle eintragen. Bei einer weiteren Nummer, die sich die Kanäle mit der Hauptleitung teilt, den Wert `0` belassen.
+2. Unter **Nebenstellen** die 300 „Hausbesuch“ bearbeiten. Als **Leitung zum Handy** die Zusatzleitung und als **Leitung zum Gesprächspartner** die Hauptnummer wählen.
+3. Von 300 eine externe Testnummer wählen. Bis zur Annahme am Handy belegt der Anruf einen Kanal der Zusatzleitung. Erst danach belegt die Anlage für die Wahl des Gesprächspartners einen Kanal der Hauptleitung. Auf beiden Telefonen die jeweilige Absenderrufnummer prüfen.
+
+Die Leitung zum Handy gilt auch bei interner Anwahl, Direktdurchwahl, Rufgruppen, Vermittlung und Rückkehr zur 300. Ein bereits eingegangener Anruf behält seinen eigenen Kanal. Bei einer vollen oder nicht erreichbaren Zusatzleitung weicht die Anlage für den Handy-Anruf nicht auf die Hauptleitung aus. Wird der erste Anruf bei einer App-Wahl nicht angenommen, unterbleibt die zweite Wahl.
+
+**Prüfung mit einem eigenen Sprachkanal**
+
+Die Zusatzleitung mit einem anderen Gespräch belegen und die 300 von einem internen Telefon aus anrufen. Es darf kein Ruf über die Hauptleitung abgehen. Nach dem Auflegen muss die Zusatzleitung wieder nutzbar sein. Ein- und ausgehende Gespräche auf derselben Zusatzleitung zählen gemeinsam. Der eingetragene Wert steuert die lokale Begrenzung. Zusätzliche Sprachkanäle müssen beim Anbieter vorhanden sein.
+
 ## Zugang für T2med-asterisk
 
 Für das eigene Telefon verwendet T2med 1.8 die logische Nebenstellennummer. [Control v2](CONTROL-V2-3.2.md) beschreibt die Einrichtung, Sitzungen, Statusabfragen, Ereignisse und Wahl- und Vermittlungsaufträge. Die Rufgruppen heißen `normal` und `specialist` (ROT). Für die Anrufer- und Patientensuche `peer_number` aus dem Gesprächsstand verwenden.

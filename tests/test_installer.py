@@ -1,5 +1,5 @@
 # kienzlefon tests
-# Version: 3.2.3
+# Version: 3.2.4
 # Changelog:
 # - 2.4.0: Integriertes Webinterface und einheitliche Versionsfuehrung getestet.
 # - 2.3.2: Patchrelease fuer die sofortige AI-Medienbridge freigegeben.
@@ -286,7 +286,7 @@ def test_installer_requires_explicit_start_confirmation() -> None:
         check=False,
     )
     assert result.returncode == 2
-    assert "Version: 3.2.3" in result.stdout
+    assert "Version: 3.2.4" in result.stdout
     assert "Installation nicht gestartet." in result.stderr
 
 

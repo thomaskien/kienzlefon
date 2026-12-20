@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.3
+Version: 3.2.4
 Changelog:
 - 2.4.1: Kokoro-Thorsten als Standard fuer lokale Ansagen ergaenzt.
 - 2.4.0: Webinterface integriert, Anrufsbaum und Super-Priority-Notfallweg freigegeben.
@@ -34,6 +34,11 @@ Changelog:
 -->
 
 # Changelog
+
+## 3.2.4
+
+- Für externe Nebenstellen lassen sich im Webadmin die Leitung zum Handy und die Leitung zum Gesprächspartner getrennt wählen. Bei neuen Handy-Nebenstellen ist jeweils die Hauptnummer voreingestellt. Bestehende Nebenstellen übernehmen ihre bisherige Leitung für beide Anrufe.
+- Unter **Eingangsrufnummern** können Zusatzleitungen mit eigenen Sprachkanälen eine separate Grenze erhalten. Eingehende und ausgehende Gespräche zählen gemeinsam. Der Wert `0` belässt die Leitung bei der gemeinsamen Kanalgrenze. Ist eine separate Zusatzleitung belegt, weicht der Ruf zum Handy nicht auf die Hauptleitung aus. [Einrichtung und Test mit Nebenstelle 300](docs/TELEFONIE-3.0.md#handy-nebenstelle-mit-zusatzleitung)
 
 ## 3.2.3
 

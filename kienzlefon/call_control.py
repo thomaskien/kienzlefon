@@ -478,7 +478,8 @@ class Calls:
             action = "Originate"
             fields = {"Channel": endpoint(cfg, ext), "ChannelId": "kf3-" + cid, "Context": "kzf-call",
                       "Exten": "s", "Priority": "1", "Timeout": "30000", "EarlyMedia": "false",
-                      "CallerID": caller if ext in cfg.mobile_extensions else target, "Async": "true",
+                      "CallerID": outbound(cfg, ext, to_mobile=True)[1] if ext in cfg.mobile_extensions else target,
+                      "Async": "true",
                       "Variable": [f"__{name}={value}" for name, value in values.items()]}
         elif path == "transfers":
             if not isinstance(body["call_id"], str) or not isinstance(body["mode"], str):

@@ -1,4 +1,4 @@
-# Kienzlefon-Webinterface in Kienzlefon 3.2.3
+# Kienzlefon-Webinterface in Kienzlefon 3.2.4
 
 Das Webinterface gehoert zur Kienzlefon-Hauptversion und besitzt keine eigene
 Produktversion mehr. Der Hauptinstaller aktualisiert eine vorhandene
@@ -9,7 +9,11 @@ geschützte Kienzlefon-TOML weder lesen noch direkt verändern.
 
 ## Telefonie
 
-Unter **Nebenstellen** werden interne Telefone und externe Ziele verwaltet. Der Admin sieht die hinterlegte Mobilnummer und wählt die Absenderrufnummer aus. Der Bereich **Eingangsrufnummern** enthält auch die Hauptleitung von Kienzlefax. Vor dem Löschen einer direkt angewählten Nebenstelle muss die zugehörige Rufnummer ein anderes Ziel erhalten. Die aktuelle Teilnahme und die Standardbesetzung bleiben unter **Rufgruppen** einstellbar. [Beispiel und Anbindung der Middleware](../docs/TELEFONIE-3.0.md)
+Unter **Nebenstellen** werden interne Telefone und externe Ziele verwaltet. Bei „Externes Telefon“ sieht der Admin die Mobilnummer und wählt die **Leitung zum Handy** und die **Leitung zum Gesprächspartner** getrennt aus. Neue Handy-Nebenstellen verwenden in beiden Feldern die Hauptnummer. Bei bestehenden Nebenstellen bleibt die bisherige Auswahl für beide Anrufe erhalten.
+
+Für einen Hausbesuch mit nur einem belegten Kanal der Hauptleitung die Zusatzleitung unter **Eingangsrufnummern** als Absender freigeben. Unter **Eigene Sprachkanäle** die Zahl der vom Anbieter unabhängig bereitgestellten Kanäle eintragen. Der Wert `0` bedeutet, dass die Nummer die Kanäle der Hauptleitung mitbenutzt. Unter **Nebenstellen** die Zusatzleitung zum Handy auswählen und die Hauptnummer zum Gesprächspartner beibehalten. [Beispiel und Abnahmetest](../docs/TELEFONIE-3.0.md#handy-nebenstelle-mit-zusatzleitung)
+
+Der Bereich **Eingangsrufnummern** enthält auch die Hauptleitung von Kienzlefax. Vor dem Löschen einer direkt angewählten Nebenstelle muss die zugehörige Rufnummer ein anderes Ziel erhalten. Die aktuelle Teilnahme und die Standardbesetzung bleiben unter **Rufgruppen** einstellbar. [Anbindung der Middleware](../docs/TELEFONIE-3.0.md#zugang-für-t2med-asterisk)
 
 ## Anrufsbaum
 

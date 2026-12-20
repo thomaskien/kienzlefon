@@ -22,6 +22,7 @@ class Phone:
     mobile: str = field(default="", repr=False)
     caller_id: str = ""
     generation: str = ""
+    mobile_caller_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Line:
     route: str = "entry"
     extension: str = ""
     outbound: bool = False
+    own_channels: int = 0  # Zero shares the primary connection's capacity.
 
     @property
     def endpoint(self):
@@ -78,6 +80,10 @@ class Directory:
                 raise ValueError("Nebenstelle nur bei Direktwahl angeben")
             if type(line.outbound) is not bool or type(line.expiration) is not int or not 1 <= line.expiration <= 86400:
                 raise ValueError("Ungültige Leitungsoptionen")
+            if type(line.own_channels) is not int or not 0 <= line.own_channels < 2**31:
+                raise ValueError("Die Anzahl eigener Sprachkanäle muss eine ganze Zahl ab 0 sein")
+            if key == "main" and line.own_channels:
+                raise ValueError("Eigene Sprachkanäle sind nur für Zusatzleitungen zulässig")
             if key == "main" and not line.domain and not line.user:
                 continue  # Extern gepflegter Trunk ohne lokale Registrierung.
             if (not re.fullmatch(r"[+a-zA-Z0-9_.@-]{1,180}", line.user)
@@ -105,20 +111,30 @@ class Directory:
                         or did_variants(phone.mobile, config.dial_rules.area_code) & occupied):
                     raise ValueError("Mobilziel gesperrt, bereits belegt oder eigene Rufnummer")
                 mobiles.add(decision.normalized)
-            elif phone.kind != "sip" or phone.mobile or not phone.password or not phone.password.isprintable():
+            elif (phone.kind != "sip" or phone.mobile or phone.mobile_caller_id != ""
+                  or not phone.password or not phone.password.isprintable()):
                 raise ValueError("SIP-Zugang unvollständig")
-            if phone.caller_id and (phone.caller_id not in self.lines or not self.lines[phone.caller_id].outbound):
-                raise ValueError("Die Absenderrufnummer ist einer Nebenstelle zugewiesen oder nicht freigegeben")
-            if (not phone.caller_id and not self.lines["main"].outbound
-                    and config.asterisk.main_outbound_endpoint == self.lines["main"].endpoint):
-                raise ValueError("Die Praxis-Standardnummer wird als Absender benötigt")
+            senders = [phone.caller_id]
+            if phone.kind == "external":
+                senders.append(phone.mobile_caller_id)
+            for sender in senders:
+                if not isinstance(sender, str) or (sender and (
+                        sender not in self.lines or not self.lines[sender].outbound)):
+                    raise ValueError("Die Absenderrufnummer ist einer Nebenstelle zugewiesen oder nicht freigegeben")
+                if (not sender and not self.lines["main"].outbound
+                        and config.asterisk.main_outbound_endpoint == self.lines["main"].endpoint):
+                    raise ValueError("Die Praxis-Standardnummer wird als Absender benötigt")
 
     @classmethod
     def parse(cls, raw, names):
         phones, lines = {}, {}
         for data in raw.get("phones", []):
             # Ignore obsolete bindings on import. They are never re-exported.
-            entry = Phone(**{k: v for k, v in data.items() if k != "client_ids"})
+            fields = {k: v for k, v in data.items() if k != "client_ids"}
+            if fields.get("kind") == "external":
+                # Older installations used a single line for both call legs.
+                fields.setdefault("mobile_caller_id", fields.get("caller_id", ""))
+            entry = Phone(**fields)
             if entry.extension in phones:
                 raise ValueError("Doppelte Nebenstelle")
             phones[entry.extension] = replace(entry, label=names.get(entry.extension, entry.label))
@@ -201,12 +217,14 @@ def append_directory(text, book):
     return text.rstrip() + "\n" + "\n".join(rows) + "\n"
 
 
-def outbound(config, extension):
+def outbound(config, extension, *, to_mobile=False):
     if config.directory:
         phone = config.directory.phones.get(extension)
-        if phone and phone.caller_id:
-            line = config.directory.lines[phone.caller_id]
-            return line.endpoint, line.did
+        if phone:
+            selected = phone.mobile_caller_id if to_mobile else phone.caller_id
+            if selected:
+                line = config.directory.lines[selected]
+                return line.endpoint, line.did
     return config.asterisk.main_outbound_endpoint, config.asterisk.main_outbound_number
 
 
@@ -221,11 +239,17 @@ def change(book, action, payload):
         if not prior and not re.fullmatch(r"[1-9][0-9]{2,3}", ext):
             raise ValueError("Neue Nebenstellen benötigen drei oder vier Ziffern")
         reset = data.pop("reset_password", False)
+        editable = {"kind", "label", "mobile", "caller_id", "mobile_caller_id"}
         if (type(reset) is not bool or "enable_calls" in payload
-                or data.keys() - {"extension", "label", "kind", "mobile", "caller_id"}):
+                or data.keys() - editable - {"extension"}):
             raise ValueError("Ungültiger Telefonauftrag")
+        if data.get("kind") == "external" and (not prior or prior.kind != "external"):
+            data.setdefault("caller_id", "main")
+            data.setdefault("mobile_caller_id", "main")
         if prior:
-            data = {**{k: getattr(prior, k) for k in ("kind", "label", "mobile", "caller_id")}, **data}
+            if prior.kind == "external" and data.get("kind") == "sip":
+                data.setdefault("mobile_caller_id", "")
+            data = {**{k: getattr(prior, k) for k in editable}, **data}
         if reset and data["kind"] != "sip":
             raise ValueError("Nur SIP-Nebenstellen haben ein Telefonpasswort")
         password = ""

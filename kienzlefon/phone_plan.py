@@ -66,6 +66,57 @@ def patch_base(config, etc):
     path.write_text(text)
 
 
+PRIMARY_CAPACITY = "Gosub(kfx_external_capacity,primary-phone,1)"
+
+
+def separate_capacity(config):
+    return bool(config.directory and (
+        any(line.own_channels for line in config.directory.lines.values())
+        or (config.asterisk.main_outbound_endpoint == "kfx-phone-out-endpoint"
+            and not config.asterisk.outbound_counts_capacity)
+    ))
+
+
+def capacity(config, trunk):
+    if separate_capacity(config):
+        return f"Gosub(kzf-line-capacity,{trunk},1)"
+    return PRIMARY_CAPACITY
+
+
+def capacity_routes(config):
+    """Use the actual SIP endpoint for both directions, independently of the displayed number."""
+    if not separate_capacity(config):
+        return ""
+    routes = ["[kzf-line-capacity]"]
+    for line in config.directory.lines.values():
+        reserve = PRIMARY_CAPACITY
+        if line.own_channels:
+            reserve = f"Gosub(kzf-reserve-line,s,1({line.id},{line.own_channels}))"
+        routes.append(f"exten => {line.endpoint},1,{reserve}\n same => n,Return()")
+    if config.asterisk.main_outbound_endpoint == "kfx-phone-out-endpoint":
+        reserve = PRIMARY_CAPACITY if config.asterisk.outbound_counts_capacity else "Set(KFX_CAPACITY_OK=1)"
+        routes.append(f"exten => kfx-phone-out-endpoint,1,{reserve}\n same => n,Return()")
+    # GROUP membership belongs to this channel and expires on hangup. Keep the
+    # check and reservation under one lock, including simultaneous queue calls.
+    routes.append(r"""
+[kzf-reserve-line]
+exten => s,1,Set(KFX_CAPACITY_OK=0)
+ same => n,GotoIf($["${GROUP(kzf_line_${ARG1})}"="active"]?reserved)
+ same => n,Set(KF_LINE_LOCK=${LOCK(kzf_line_${ARG1})})
+ same => n,GotoIf($["${KF_LINE_LOCK}"!="1"]?done)
+ same => n,Set(KF_LINE_USED=${GROUP_COUNT(active@kzf_line_${ARG1})})
+ same => n,GotoIf($["${KF_LINE_USED}"=""]?unlock)
+ same => n,GotoIf($[${KF_LINE_USED}>=${ARG2}]?unlock)
+ same => n,Set(GROUP(kzf_line_${ARG1})=active)
+ same => n,Set(KFX_CAPACITY_OK=$["${GROUP(kzf_line_${ARG1})}"="active"])
+ same => n(unlock),Set(KF_LINE_UNLOCK=${UNLOCK(kzf_line_${ARG1})})
+ same => n(done),Return()
+ same => n(reserved),Set(KFX_CAPACITY_OK=1)
+ same => n,Return()
+""")
+    return "\n".join(routes)
+
+
 def incoming(config):
     from .statistics import entry_statement
     destinations = {"entry": "kienzlefon-middleware-in" if config.middleware.enabled else "kienzlefon-entry",
@@ -80,7 +131,7 @@ def incoming(config):
 exten => _X.,1,Goto(s,1)
 exten => _+X.,1,Goto(s,1)
 exten => inbound-calls,1,Goto(s,1)
-exten => s,1,{stat}\n same => n,Gosub(kfx_external_capacity,primary-phone,1)
+exten => s,1,{stat}\n same => n,{capacity(config, line.endpoint)}
  same => n,GotoIf($["${{KFX_CAPACITY_OK}}"="1"]?accepted)
  same => n,Hangup(17)
  same => n(accepted),NoOp(Eingang {line.id})"""
@@ -105,11 +156,11 @@ def render(config, features):
     # Neither the provider nor a caller can choose the number belonging to that proxy.
     phones = []
     for ext, phone in config.directory.phones.items():
-        trunk, sender = outbound(config, ext)
         if phone.kind == "sip":
             phones.append(f"""exten => {ext},1,Dial(PJSIP/{ext},30)
  same => n,Hangup(${{HANGUPCAUSE}})""")
             continue
+        trunk, sender = outbound(config, ext, to_mobile=True)
         target = format_sip_target(config.dial_rules, decide_number(config.dial_rules, phone.mobile), trunk)
         phones.append(f"""exten => {ext},1,Set(KF_LOCK=${{LOCK(kzf_{ext})}})
  same => n,GotoIf($["${{KF_LOCK}}"!="1"]?busy)
@@ -118,7 +169,7 @@ def render(config, features):
  same => n,Set(CHANNEL(hangup_handler_push)=kzf-release,s,1({ext}))
  same => n,Set(DEVICE_STATE(Custom:kzf-{ext})=RINGING)
  same => n,Set(KF_UNLOCK=${{UNLOCK(kzf_{ext})}})
- same => n,Gosub(kfx_external_capacity,primary-phone,1)
+ same => n,{capacity(config, trunk)}
  same => n,GotoIf($["${{KFX_CAPACITY_OK}}"!="1"]?full)
  same => n,Set(CALLERID(all)={sender} <{sender}>)
  same => n,Set(__KF_LIVE_OUTBOUND=1)
@@ -127,7 +178,7 @@ def render(config, features):
  same => n(occupied),Set(KF_UNLOCK=${{UNLOCK(kzf_{ext})}})
  same => n(busy),Hangup(17)
  same => n(full),Hangup(34)""")
-    text = incoming(config) + "\n[kzf-phone]\n" + "\n".join(phones)
+    text = capacity_routes(config) + incoming(config) + "\n[kzf-phone]\n" + "\n".join(phones)
     text += r"""
 
 [kzf-release]
@@ -177,7 +228,7 @@ exten => s,1,GotoIf($["${ARG1}"="internal"]?internal)
  same => n(internal),Goto(kzf-station,${ARG2},1)
 
 [kzf-out]
-exten => _X.,1,Gosub(kfx_external_capacity,primary-phone,1)
+exten => _X.,1,OUTBOUND_CAPACITY
  same => n,GotoIf($["${KFX_CAPACITY_OK}"!="1"]?full)
  same => n,Set(KZF_DIAL_ALLOWED=0)
  same => n,Set(KZF_OUT_ENDPOINT=${KF3_TRUNK})
@@ -196,6 +247,7 @@ exten => _X.,1,Gosub(kfx_external_capacity,primary-phone,1)
     for ext in config.directory.phones:
         text += f"exten => {ext},1,Dial({endpoint(config, ext)},${{ARG3}},${{ARG4}}tb(kzf-employee^s^1))\n same => n,Return()\n"
     return (text.replace("PRIORITY_VALUE", str(config.ivr.pharmacy_priority))
+            .replace("OUTBOUND_CAPACITY", capacity(config, "${KF3_TRUNK}"))
             .replace("ATTENDED_CODE", features["atxfer"]).replace("ABORT_CODE", features["atxferabort"])
             .replace("COMPLETE_CODE", features["atxfercomplete"]))
 

@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 3.2.3
+# Version: 3.2.4
 # Changelog:
 # - 2.4.4: KI-Endpunkte dauerhaft auf G.722 mit lokaler Codec-Praeferenz festgelegt.
 # - 2.4.0: Lautlosen AI-Neuversuch ueber Taste 0 im klassischen Hauptmenue ergaenzt.
@@ -213,7 +213,7 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
         )
     )
     return f"""; kienzlefon
-; Version: 3.2.3
+; Version: 3.2.4
 ; Changelog:
 ; - 2.4.4: Nur KI-Endpunkte nutzen G.722 und local_first fuer beide Anrufrichtungen.
 ; - 2.3: PJSIP-Endpunkte fuer den lokalen Handoff-Pfad freigegeben.
@@ -324,8 +324,8 @@ def _outbound_route(config: AppConfig, endpoint: str, caller_id: str) -> str:
         " same => n,Gosub(kienzlefon-transfer-progress,s,1(failed))\n"
         if config.middleware.enabled else ""
     )
-    if config.asterisk.outbound_counts_capacity:
-        capacity = """ same => n,Gosub(kfx_external_capacity,primary-phone,1)
+    if config.asterisk.outbound_counts_capacity or phone_plan.separate_capacity(config):
+        capacity = " same => n," + phone_plan.capacity(config, "${KZF_OUT_ENDPOINT}") + """
  same => n,GotoIf($[\"${KFX_CAPACITY_OK}\"=\"1\"]?dial)
 """ + transfer_failed + " same => n,Hangup(17)\n"
     return f"""exten => _XXX,1,NoOp(Kienzlefon ausgehend)
