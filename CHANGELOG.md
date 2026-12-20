@@ -37,6 +37,16 @@ Changelog:
 
 ## 3.2.4
 
+Veröffentlicht am 20. Dezember 2026. [Release v3.2.4](https://github.com/thomaskien/kienzlefon/releases/tag/v3.2.4) · [Installationspaket](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.4/kienzlefon-3.2.4.tar.gz) · [SHA-256-Prüfsumme](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.4/kienzlefon-3.2.4.tar.gz.sha256)
+
+**Umstieg von 3.2.3**
+
+Das Paket unterstützt den Universalinstaller ab 1.13 mit [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md). Die Middleware kann unverändert bleiben. Wer die bisherige Leitungswahl beibehalten möchte, braucht im Webadmin nichts zu ändern.
+
+Für die Nebenstelle 300 „Hausbesuch“ lässt sich der Ruf zum Handy über eine Zusatzleitung führen. Dafür muss der Anbieter eigene Sprachkanäle für diese Leitung bereitstellen. Bleibt die Hauptnummer für den Gesprächspartner ausgewählt, belegt die Anlage erst nach dem Abheben am Handy einen Kanal der Hauptleitung.
+
+**Änderungen gegenüber 3.2.3**
+
 - Für externe Nebenstellen lassen sich im Webadmin die Leitung zum Handy und die Leitung zum Gesprächspartner getrennt wählen. Bei neuen Handy-Nebenstellen ist jeweils die Hauptnummer voreingestellt. Bestehende Nebenstellen übernehmen ihre bisherige Leitung für beide Anrufe.
 - Unter **Eingangsrufnummern** können Zusatzleitungen mit eigenen Sprachkanälen eine separate Grenze erhalten. Eingehende und ausgehende Gespräche zählen gemeinsam. Der Wert `0` belässt die Leitung bei der gemeinsamen Kanalgrenze. Ist eine separate Zusatzleitung belegt, weicht der Ruf zum Handy nicht auf die Hauptleitung aus. [Einrichtung und Test mit Nebenstelle 300](docs/TELEFONIE-3.0.md#handy-nebenstelle-mit-zusatzleitung)
 
