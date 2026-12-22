@@ -37,8 +37,16 @@ Changelog:
 
 ## 3.2.5
 
-- Änderungen an Tasten oder ihrer Reihenfolge passen nur die betroffenen Ansagen an. Wird Taste 5 deaktiviert und bleibt ROT auf 9, bleibt für `specialist_access` der eigene Text „Ärztliche KollegInnen drücken die 9.“ oder die eigene Aufnahme erhalten. Das Update prüft die bisherigen Tastenansagen und erzeugt abweichende Fassungen neu.
-- Der Webadmin aktualisiert die Hörproben automatisch, auch nach einer einzelnen Neuerzeugung über die Kommandozeile wie `kienzlefon-ansagen --prompt specialist_access`. Beim erneuten Abspielen nach Ende der Hörprobe lädt der Browser die aktuelle Fassung.
+Veröffentlicht am 23. Dezember 2026. [Release v3.2.5](https://github.com/thomaskien/kienzlefon/releases/tag/v3.2.5) · [Installationspaket](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.5/kienzlefon-3.2.5.tar.gz) · [SHA-256-Prüfsumme](https://github.com/thomaskien/kienzlefon/releases/download/v3.2.5/kienzlefon-3.2.5.tar.gz.sha256)
+
+**Umstieg von 3.2.4**
+
+Das Update prüft die Tastenansagen und erzeugt abweichende Fassungen aus den gespeicherten Einstellungen neu. Die Tastenbelegung und eigene Texte müssen dafür nicht erneut gespeichert werden. Die Middleware kann unverändert bleiben. Das Paket unterstützt den Universalinstaller ab 1.13 mit [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md).
+
+**Korrekturen gegenüber 3.2.4**
+
+- **Eigene Tastenansagen bleiben erhalten.** Bei Änderungen der Tastenbelegung oder Reihenfolge passt Kienzlefon nur die Ansagen an, deren gesprochene Auswahl sich ändert. Wird Taste 5 deaktiviert und bleibt ROT auf 9, verwendet Kienzlefon für `specialist_access` weiterhin den eigenen Text „Ärztliche KollegInnen drücken die 9.“ oder die eigene Aufnahme.
+- **Der Webadmin aktualisiert die Hörprobe automatisch.** Auch nach `kienzlefon-ansagen --prompt specialist_access` steht die neue Telefonansage im Webadmin bereit. Beim erneuten Abspielen nach Ende der Hörprobe lädt der Browser die aktuelle Fassung.
 
 ## 3.2.4
 
