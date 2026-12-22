@@ -28,12 +28,6 @@ AFTER_CONCERN = {
 }
 MENUS = (MAIN, SUBMENU, MEDICATION, AFTER_CONCERN)
 DEFAULTS = {name: value[0] for menu in MENUS for name, value in menu.items()}
-GENERATED_PROMPTS = {
-    "menu_open", "menu_closed", "opening_hours_choice", "pharmacy_access",
-    "specialist_access", "submenu_five", "medication_choice", "more_concern", "concern_types",
-}
-
-
 MENU_PROMPTS = ("menu_intro", "menu_open", "menu_closed", "opening_hours_choice",
                 "pharmacy_access", "specialist_access", "phone_hours")
 MENU_CHOICES = ("praxis", "rezept", "ueberweisung", "termin", "weitere")
@@ -105,5 +99,13 @@ def generated_texts(keys: Mapping[str, str], order: tuple[str, ...] = MENU_CHOIC
     }
 
 
-FOLLOWUP_PROMPTS = {name: value for name, value in generated_texts(DEFAULTS).items()
+_DEFAULT_TEXTS = generated_texts(DEFAULTS)
+GENERATED_PROMPTS = frozenset(_DEFAULT_TEXTS)
+FOLLOWUP_PROMPTS = {name: value for name, value in _DEFAULT_TEXTS.items()
                     if name in {"more_concern", "concern_types"}}
+
+
+def changed_key_texts(keys: Mapping[str, str], order: tuple[str, ...] = MENU_CHOICES) -> dict[str, str]:
+    """Compare the two generated menus independently of the practice's own wording."""
+    return {name: text for name, text in generated_texts(keys, order).items()
+            if text != _DEFAULT_TEXTS[name]}

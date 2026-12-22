@@ -1,4 +1,4 @@
-# Kienzlefon-Webinterface in Kienzlefon 3.2.4
+# Kienzlefon-Webinterface in Kienzlefon 3.2.5
 
 Das Webinterface gehoert zur Kienzlefon-Hauptversion und besitzt keine eigene
 Produktversion mehr. Der Hauptinstaller aktualisiert eine vorhandene
@@ -98,6 +98,16 @@ den zeitabhaengigen Abschluss ohne Tasteneingabe. Ansagen koennen dort ohne
 Warnabfrage aktiviert oder deaktiviert und unabhaengig vom Aktivstatus
 abgespielt werden. Begruessungen und Notfallhinweis unterstuetzen die Modi
 `immer`, `offen`, `zu` und `deaktiviert`.
+
+Eine andere Tastenbelegung oder Reihenfolge ändert nur Ansagen, in denen sich
+die gesprochenen Optionen ändern. Bleibt ROT auf Taste 9, kann die eigene
+ROT-Ansage auch bei deaktivierter Taste 5 verwendet werden. Für eine geänderte
+Tastenansage muss die automatische Spracherzeugung aktiv sein.
+
+Nach der Ansagenerzeugung aktualisiert das Webinterface die Hörproben automatisch.
+Das gilt auch für einzelne Aufrufe wie `kienzlefon-ansagen --prompt specialist_access`.
+Der Dienst `kienzlefon-webinterface-refresh.path` beobachtet dafür die Datei
+`manifest.json` im konfigurierten Verzeichnis `[pfade].ansagen_master`.
 
 Leere erforderliche Ansagentexte werden bereits vor dem atomaren Austausch der
 TOML-Datei abgelehnt. Das ausdrueckliche Deaktivieren erfolgt stattdessen ueber

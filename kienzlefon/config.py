@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 from .directory import Directory
 from .commander_token import commander_address
 from .ivr_keys import MENU_CHOICES, MENU_PROMPTS, validated_order
-from .ivr_keys import DEFAULTS as IVR_KEY_DEFAULTS, FOLLOWUP_PROMPTS, GENERATED_PROMPTS, validate_keys
+from .ivr_keys import DEFAULTS as IVR_KEY_DEFAULTS, FOLLOWUP_PROMPTS, changed_key_texts, validate_keys
 from .middleware import MiddlewareConfig, phone_names, telephone_extensions
 from .models import CallType, FieldName
 from .queue_prompts import QUEUE_NUMBER_PROMPTS
@@ -1184,17 +1184,13 @@ def load_config(path: str | Path = "/etc/kienzlefon/kienzlefon.toml") -> AppConf
         and not override_manual_selected
     ):
         raise ConfigError("Aktiver Override benoetigt Text oder eine manuelle Override-Ansage")
-    generated = set(GENERATED_PROMPTS) if config.ivr_keys != IVR_KEY_DEFAULTS else set()
-    if config.menu_choices != MENU_CHOICES:
-        generated.update(("menu_open", "menu_closed"))
-    if generated:
-        for name in sorted(generated):
-            source = config.prompt_sources.get(name)
-            if source == "manuell" or (source != "tts" and any(
-                (config.tts.upload_directory / f"{name}.{suffix}").is_file()
-                for suffix in ("wav16", "wav")
-            )):
-                raise ConfigError(f"Für geänderte IVR-Tasten zuerst die Tastenansage {name} auf TTS stellen")
+    for name in sorted(changed_key_texts(config.ivr_keys, config.menu_choices)):
+        source = config.prompt_sources.get(name)
+        if source == "manuell" or (source != "tts" and any(
+            (config.tts.upload_directory / f"{name}.{suffix}").is_file()
+            for suffix in ("wav16", "wav")
+        )):
+            raise ConfigError(f"Für geänderte IVR-Tasten zuerst die Tastenansage {name} auf TTS stellen")
     queue, red = config.asterisk.direct_queue, config.asterisk.direct_red
     if queue.enabled and red.enabled and (
         did_variants(queue.did, config.dial_rules.area_code) & did_variants(red.did, config.dial_rules.area_code)

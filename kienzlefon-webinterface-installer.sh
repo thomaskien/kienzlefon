@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installationshelfer fuer das in Kienzlefon integrierte Webinterface.
-# Kienzlefon-Version: 3.2.4
+# Kienzlefon-Version: 3.2.5
 # Changelog:
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
 # - 2.4.3: Separate Kokoro-Python-Laufzeit bei fehlendem Python 3.11/3.12 installieren.
@@ -32,7 +32,7 @@ installer_error() {
 }
 trap 'installer_error "$?" "$LINENO"' ERR
 
-VERSION="3.2.4"
+VERSION="3.2.5"
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CONFIG_FILE="/etc/kienzlefon/kienzlefon.toml"
 WEB_CONFIG="/etc/kienzlefon/webinterface.json"
@@ -451,10 +451,11 @@ EOF
 
   cat >/etc/systemd/system/kienzlefon-webinterface-refresh.path <<EOF
 [Unit]
-Description=Kienzlefon TOML-Aenderungen fuer das Webinterface beobachten
+Description=Kienzlefon Konfiguration und fertige Ansagen fuer das Webinterface beobachten
 
 [Path]
 PathChanged=${CONFIG_FILE}
+PathChanged=${MASTERS_DIR}/manifest.json
 PathChanged=/etc/kienzlefax-installer.env
 PathChanged=/var/lib/kienzlefon/control/members-confirmed.json
 Unit=kienzlefon-webinterface-refresh.service
@@ -682,6 +683,7 @@ except Fehler as problem:
     systemctl restart asterisk
   fi
   systemctl enable --now kienzlefon-webinterface-worker.path kienzlefon-webinterface-refresh.path kienzlefon-webinterface-refresh.service
+  systemctl restart kienzlefon-webinterface-refresh.path
   case "$SERVER_MODE" in
     standalone) install_standalone ;;
     apache) install_apache ;;

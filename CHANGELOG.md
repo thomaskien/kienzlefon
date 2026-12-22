@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.4
+Version: 3.2.5
 Changelog:
 - 2.4.1: Kokoro-Thorsten als Standard fuer lokale Ansagen ergaenzt.
 - 2.4.0: Webinterface integriert, Anrufsbaum und Super-Priority-Notfallweg freigegeben.
@@ -34,6 +34,11 @@ Changelog:
 -->
 
 # Changelog
+
+## 3.2.5
+
+- Änderungen an Tasten oder ihrer Reihenfolge passen nur die betroffenen Ansagen an. Wird Taste 5 deaktiviert und bleibt ROT auf 9, bleibt für `specialist_access` der eigene Text „Ärztliche KollegInnen drücken die 9.“ oder die eigene Aufnahme erhalten. Das Update prüft die bisherigen Tastenansagen und erzeugt abweichende Fassungen neu.
+- Der Webadmin aktualisiert die Hörproben automatisch, auch nach einer einzelnen Neuerzeugung über die Kommandozeile wie `kienzlefon-ansagen --prompt specialist_access`. Beim erneuten Abspielen nach Ende der Hörprobe lädt der Browser die aktuelle Fassung.
 
 ## 3.2.4
 

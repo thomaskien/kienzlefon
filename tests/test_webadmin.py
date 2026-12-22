@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -240,7 +242,7 @@ def test_export_state_contains_only_sanitized_web_values(app_config, tmp_path: P
     }
     assert state["product"] == {
         "name": "kienzlefon.de",
-        "version": "3.2.4",
+        "version": "3.2.5",
         "author": "Dr. Thomas Kienzle",
         "url": "https://kienzlefon.de",
     }
@@ -613,6 +615,45 @@ def test_failed_candidate_generation_restores_config_and_manual(
     assert status["code"] == "ansagenerzeugung_fehlgeschlagen"
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg wird für die Audioformate benötigt")
+def test_cli_prompt_manifest_refreshes_web_preview_and_matches_phone(app_config, tmp_path, monkeypatch):
+    from kienzlefon.cli import prompts_main
+
+    custom = "Ärztliche KollegInnen drücken die 9."
+    text = app_config.source.read_text().replace('weitere = "5"', 'weitere = ""')
+    app_config.source.write_text(webadmin_module._set_toml_value(text, "ansagen", "specialist_access", custom))
+    worker = _worker(app_config, tmp_path)
+    master = app_config.paths.prompt_masters / "specialist_access.wav"
+    master.parent.mkdir(parents=True, exist_ok=True)
+    master.write_bytes(b"old")
+    worker.export()
+    preview = worker.runtime_path / "audio/active-specialist_access.wav"
+    assert preview.read_bytes() == b"old"
+
+    def test_tone(self, parts, output, temporary, name, **kwargs):
+        assert name == "specialist_access" and parts == [custom]
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=550:duration=2:sample_rate=16000", output], check=True)
+
+    monkeypatch.setattr(PromptGenerator, "_synthesize", test_tone)
+    monkeypatch.setattr(sys, "argv", ["kienzlefon-ansagen", "--config", str(app_config.source),
+                                      "--prompt", "specialist_access"])
+    prompts_main()
+    manifest = json.loads((master.parent / "manifest.json").read_text())
+    assert manifest["prompts"]["specialist_access"]["text"] == custom
+    # Execute the oneshot that the installed path unit triggers on manifest replacement.
+    monkeypatch.setattr(sys, "argv", [
+        "kienzlefon-webadmin-export", "--config", str(app_config.source), "--defaults",
+        str(worker.defaults_path), "--runtime", str(worker.runtime_path), "--web-config",
+        str(worker.web_config_path), "--php-binary", worker.php_binary,
+    ])
+    webadmin_module.export_main()
+    assert preview.read_bytes() == master.read_bytes()
+    with wave.open(str(preview), "rb") as audio:
+        assert audio.getframerate() == 16000
+        assert audio.readframes(audio.getnframes()) == (app_config.paths.prompts / "specialist_access.sln16").read_bytes()
+
+
 def test_export_copies_audio_previews_and_named_override_presets(
     app_config, tmp_path: Path
 ) -> None:
@@ -932,7 +973,7 @@ def test_separate_installer_and_php_have_valid_syntax() -> None:
         )
         assert "No syntax errors" in result.stdout
     installer = Path("kienzlefon-webinterface-installer.sh").read_text(encoding="utf-8")
-    assert 'VERSION="3.2.4"' in installer
+    assert 'VERSION="3.2.5"' in installer
     assert '--from-main-installer) confirmed="y"' in installer
     assert "d ${RUNTIME_DIR}/audio 0750 root ${WEB_GROUP} -" in installer
     assert "DirectoryNotEmpty=${RUNTIME_DIR}/inbox" in installer
@@ -1067,6 +1108,10 @@ def test_web_installer_restores_volatile_state_on_every_boot() -> None:
     worker_unit = installer[installer.index("cat >/etc/systemd/system/kienzlefon-webinterface-worker.service"):refresh_start]
     assert "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" in worker_unit
     refresh_unit = installer[refresh_start:refresh_end]
+    refresh_path = installer[refresh_end:].split("\nEOF", 1)[0]
+    assert "PathChanged=${MASTERS_DIR}/manifest.json" in refresh_path
+    assert "Unit=kienzlefon-webinterface-refresh.service" in refresh_path
+    assert "ExecStart=${VENV}/bin/kienzlefon-webadmin-export" in refresh_unit
     standalone_start = installer.index(
         "cat >/etc/systemd/system/kienzlefon-webinterface.service"
     )
@@ -1108,7 +1153,7 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
         }}},
         "product": {
             "name": "kienzlefon.de",
-            "version": "3.2.4",
+            "version": "3.2.5",
             "author": "Dr. Thomas Kienzle",
             "url": "https://kienzlefon.de",
         },
@@ -1262,7 +1307,7 @@ def test_php_renders_passwordless_dashboard_only_on_configured_address(
     assert 'data-phone-name="201" maxlength="128" required value="Empfang"' in result.stdout
     assert 'Schaltrechte unter' in result.stdout
     assert "Keine Taste" in result.stdout
-    assert "Kienzlefon 3.2.4" in result.stdout
+    assert "Kienzlefon 3.2.5" in result.stdout
     assert "kienzlefon.de" in result.stdout
     assert "Dr. Thomas Kienzle" in result.stdout
     assert "Genau diese Ansage aufnehmen" in result.stdout

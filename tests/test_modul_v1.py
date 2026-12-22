@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import fon_modul as fon
-from fon_betrieb import AI, CONTROL, WORKER, Wechsel, atomic, changes, confirm, locked
+from fon_betrieb import AI, CONTROL, REFRESH_PATH, UPDATE_PROMPTS, WORKER, Wechsel, atomic, changes, confirm, locked
 sys.path.pop(0)
 
 
@@ -58,7 +58,7 @@ def test_practice_name(name):
 
 def test_inventory_and_integrity(tmp_path):
     meta = fon.package(ROOT)
-    assert meta["version"] == "3.2.4"
+    assert meta["version"] == "3.2.5"
     files = fon.files(ROOT, meta)
     assert all(not n.endswith((".token", ".key", ".pem", ".env")) for n in files)
     tree = tmp_path / "Arbeitsbaum ohne Git" / "kienzlefon"
@@ -107,7 +107,7 @@ def installed(s, version="3.0", direct=True):
           '[asterisk]\nsip_passwort="confidential"\n[ki_integration]\naktiv=false\n')
     s.cfg.chmod(0o640)
     write(s.cfg.parent / "commander-token-192.0.2.1", "protected")
-    if version == "3.2.4":
+    if version == "3.2.5":
         shutil.copy2(ROOT / "modul.json", s.opt / "src/modul.json")
 
 
@@ -176,7 +176,7 @@ def test_plan_prior_dependencies_then_recheck(system):
     action = dict(aktion="installieren", zustellung="direktapp", t2med=True, praxis="praxis-1")
     steps = [step("kienzlefax", "5.3.4", aktion="installieren", rollenplan="kim-fon"),
              step("kienzlefon-app", "3.9.2", aktion="installieren", praxis="praxis-1", rollenplan="app"),
-             step("kienzlefon", "3.2.4", **action), step("t2med", "1.8", aktion="installieren")]
+             step("kienzlefon", "3.2.5", **action), step("t2med", "1.8", aktion="installieren")]
     path = plan_file(system, steps)
     system.env.unlink()
     old = {item: item.stat().st_mtime_ns for item in system.root.rglob("*")}
@@ -210,7 +210,7 @@ def test_reject_overwrite_wrong_version_or_role(system):
     for args in (["--installieren", "--direktapp", "--praxis", "praxis-1"], ["--konfigurieren"]):
         with pytest.raises(fon.Fehler):
             system.preflight(fon.arguments(args))
-    plan = plan_file(system, [step("kienzlefon", "3.2.4", aktion="update", praxis="praxis-1")],
+    plan = plan_file(system, [step("kienzlefon", "3.2.5", aktion="update", praxis="praxis-1")],
                      {"kienzlefon": system.status()})
     with pytest.raises(fon.Fehler, match="Rollenplan"):
         system.preflight({"aktion": "update"}, plan)
@@ -256,18 +256,19 @@ class Lab(Wechsel):
     def command(self, *args, quiet=False):
         self.trace.append(args)
         if args[0] == "systemctl" and args[1] in {"start", "stop"}:
-            self.units[args[-1]][0] = args[1] == "start"
+            if args[-1] != "kienzlefon-webinterface-refresh.service":  # oneshot
+                self.units[args[-1]][0] = args[1] == "start"
 
     def prepare_program(self, work):
         write(work / "venv/bin/kienzlefon-worker", "new")
-        write(work / "src/pyproject.toml", '[project]\nname="kienzlefon"\nversion="3.2.4"\n')
+        write(work / "src/pyproject.toml", '[project]\nname="kienzlefon"\nversion="3.2.5"\n')
         shutil.copy(ROOT / "modul.json", work / "src/modul.json")
         return work / "venv/bin"
 
     def shell(self, command, *args):
         self.trace.append((command, *args))
         if command == "neu":
-            installed(self.s, "3.2.4", self.action.get("zustellung", "direktapp") == "direktapp")
+            installed(self.s, "3.2.5", self.action.get("zustellung", "direktapp") == "direktapp")
             self.units[WORKER] = [True, "enabled"]
         if command == "dialog":
             path = args[0]
@@ -295,18 +296,62 @@ def test_update_does_not_initiate_old_socket_pairing(system):
     assert not any("pair" in row or "--auto" in row for row in lab.trace)
 
 
+def test_update_checks_key_prompts_and_refreshes_once_after_watch_restarts(system):
+    from kienzlefon.config import CALLBACK_PROMPTS
+    from kienzlefon.ivr_keys import GENERATED_PROMPTS
+
+    installed(system)
+    lab = Lab(system)
+    lab.units[REFRESH_PATH] = [True, "enabled"]
+    lab.execute(dict(aktion="update"), None)
+    assert set(UPDATE_PROMPTS) == CALLBACK_PROMPTS.keys() | GENERATED_PROMPTS | {"no_selection_closed"}
+    generate = next(row for row in lab.trace if "specialist_access" in row)
+    assert generate[-len(UPDATE_PROMPTS):] == UPDATE_PROMPTS
+    refresh = ("systemctl", "start", "kienzlefon-webinterface-refresh.service")
+    assert lab.trace.count(refresh) == 1
+    assert lab.trace.index(("systemctl", "stop", REFRESH_PATH)) < lab.trace.index(generate)
+    assert lab.trace.index(generate) < lab.trace.index(("systemctl", "start", REFRESH_PATH)) < lab.trace.index(refresh)
+
+
+def test_failed_update_restores_menu_recording_and_manifest(system, monkeypatch):
+    installed(system)
+    system.cfg.write_text(system.cfg.read_text() + '\n[pfade]\nansagen_master="/masters"\nansagen="/sounds"\n')
+    master = system.root / "masters/specialist_access.wav"
+    manifest = master.parent / "manifest.json"
+    phone = system.root / "sounds/specialist_access.sln16"
+    write(master, "original")
+    write(manifest, "{}")
+    lab = Lab(system)
+    command = lab.command
+
+    def generate(*args, **kwargs):
+        if "specialist_access" in args:
+            for path in (master, manifest, phone):
+                write(path, "changed")
+        command(*args, **kwargs)
+
+    monkeypatch.setattr(lab, "command", generate)
+    lab.failure = RuntimeError("activation failed")
+    with pytest.raises(fon.Fehler) as error:
+        lab.execute(dict(aktion="update"), None)
+    assert error.value.code == 5
+    assert any("specialist_access" in row for row in lab.trace)
+    assert master.read_text() == "original" and manifest.read_text() == "{}"
+    assert not phone.exists()
+
+
 def test_update_preserves_paused_and_existing_settings(system):
     installed(system)
     lab = Lab(system)
     original = system.cfg.read_bytes()
     state = lab.states()
     action = dict(aktion="update")
-    plan = plan_file(system, [step("kienzlefon", "3.2.4", **action)], {"kienzlefon": system.status()})
+    plan = plan_file(system, [step("kienzlefon", "3.2.5", **action)], {"kienzlefon": system.status()})
     lab.execute(action, plan)
     assert system.cfg.read_bytes() == original
     assert (system.cfg.parent / "commander-token-192.0.2.1").read_text() == "protected"
     assert system.status() == json.loads(system.registration.read_bytes())
-    assert system.status()["version"] == "3.2.4"
+    assert system.status()["version"] == "3.2.5"
     assert system.registration.stat().st_mode & 0o777 == 0o600
     assert lab.states() == state
     assert ("systemctl", "start", CONTROL) in lab.trace
@@ -378,7 +423,7 @@ def test_identical_status_standalone(system, monkeypatch):
 
 
 def test_no_configuration_side_effects_on_refusal(system, monkeypatch):
-    installed(system, "3.2.4")
+    installed(system, "3.2.5")
     original = system.cfg.read_text()
     lab = Lab(system)
     answers = iter(["1", ""])
@@ -458,7 +503,7 @@ def test_rejected_new_install_no_local_side_effects(system):
 
 
 def test_real_service_state_and_postchecks(system):
-    installed(system, "3.2.4")
+    installed(system, "3.2.5")
     write(system.root / "bin/systemctl", '''#!/bin/sh
 if [ "$2" = kienzlefon-worker.service ]; then
     echo LoadState=loaded

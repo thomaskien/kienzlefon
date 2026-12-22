@@ -1,4 +1,4 @@
-# Kienzlefon 3.2.4 · Telefonwahl nach Nebenstellennummer
+# Kienzlefon 3.2.5 · Telefonwahl nach Nebenstellennummer
 
 Ergänzung zum [Vertrag 3.1](CONTROL-V2-3.1.md). Transport, TLS-Pin, PBX-Identität, Diensttoken, Anlagenstatus und Statistik bleiben erhalten. Ab 3.2.3 gilt für die [Rufgruppenschaltung](ANLAGENSTEUERUNG.md) das Recht der gekoppelten Installation. Alle Pfade unten beginnen mit `/control/v2`. Die App spricht nur mit der Middleware. Die App-Zuordnung für GDT bleibt davon unabhängig.
 

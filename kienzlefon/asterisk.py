@@ -1,5 +1,5 @@
 # kienzlefon
-# Version: 3.2.4
+# Version: 3.2.5
 # Changelog:
 # - 2.4.4: KI-Endpunkte dauerhaft auf G.722 mit lokaler Codec-Praeferenz festgelegt.
 # - 2.4.0: Lautlosen AI-Neuversuch ueber Taste 0 im klassischen Hauptmenue ergaenzt.
@@ -213,7 +213,7 @@ def render_pjsip(config: AppConfig, stable_domains: set[str] | None = None) -> s
         )
     )
     return f"""; kienzlefon
-; Version: 3.2.4
+; Version: 3.2.5
 ; Changelog:
 ; - 2.4.4: Nur KI-Endpunkte nutzen G.722 und local_first fuer beide Anrufrichtungen.
 ; - 2.3: PJSIP-Endpunkte fuer den lokalen Handoff-Pfad freigegeben.

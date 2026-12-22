@@ -39,6 +39,7 @@ from typing import Any, Callable
 
 from .config import WEEKDAYS, AppConfig, TimeWindow, WeeklySchedule
 from .health import worker_is_healthy
+from .ivr_keys import changed_key_texts
 from .kokoro import MODEL_FILES, MODEL_REVISION, RUNTIME_VERSION
 from .queue_prompts import QUEUE_NUMBER_PROMPTS, digit_output_paths, phrase_output_paths
 from .speech_text import SPEECH_TEXT_VERSION, normalize_german_speech
@@ -144,8 +145,6 @@ def phone_hours_text(schedule: WeeklySchedule, prefix: str, closed_template: str
 
 
 def rendered_prompts(config: AppConfig) -> dict[str, str]:
-    from .ivr_keys import DEFAULTS, MENU_CHOICES, generated_texts
-
     values = {
         key: value.replace("{praxisname}", config.practice.name)
         for key, value in config.prompts.values.items()
@@ -170,11 +169,7 @@ def rendered_prompts(config: AppConfig) -> dict[str, str]:
     if additional_phone_hours:
         rendered_phone_hours = f"{rendered_phone_hours} {additional_phone_hours}"
     values["phone_hours"] = rendered_phone_hours
-    if config.ivr_keys != DEFAULTS:
-        values.update(generated_texts(config.ivr_keys, config.menu_choices))
-    elif config.menu_choices != MENU_CHOICES:
-        menu = generated_texts(config.ivr_keys, config.menu_choices)
-        values.update({key: menu[key] for key in ("menu_open", "menu_closed")})
+    values.update(changed_key_texts(config.ivr_keys, config.menu_choices))
     names = set(PROMPT_CATALOG) | {entry.prompt_name for entry in config.scheduled_overrides}
     return {key: value for key, value in values.items() if key in names}
 

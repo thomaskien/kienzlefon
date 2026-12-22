@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from kienzlefon.config import (
+    ConfigError,
     OverrideConfig,
     PromptConfig,
     TimeWindow,
@@ -35,6 +36,47 @@ from kienzlefon.config import (
     load_config,
 )
 from kienzlefon.prompts import PROMPT_CATALOG, PromptGenerator, rendered_prompts, split_pause_markers
+
+
+def test_disabling_five_keeps_practice_wording_for_rot_and_unrelated_prompts(app_config):
+    custom = "Ärztliche KollegInnen drücken die 9."
+    config = replace(app_config, prompts=replace(
+        app_config.prompts, values={**app_config.prompts.values, "specialist_access": custom}
+    ))
+    original = rendered_prompts(config)
+    keys = {**config.ivr_keys, "weitere": ""}
+    current = rendered_prompts(replace(config, ivr_keys=keys))
+    changed = {name for name in current if current[name] != original[name]}
+    assert changed == {"menu_open", "menu_closed", "concern_types"}
+    assert all("5" not in current[name] for name in changed)
+    assert current["specialist_access"] == custom
+    moved = rendered_prompts(replace(config, ivr_keys={**keys, "rot": "7"}))
+    assert moved["specialist_access"].endswith("drücken Sie 7.")
+    assert rendered_prompts(replace(config, ivr_keys=keys))["specialist_access"] == custom
+
+
+def test_reorder_only_changes_the_menu_where_choices_move(app_config):
+    order = app_config.menu_choices
+    original = rendered_prompts(app_config)
+    moved = rendered_prompts(replace(app_config, menu_choices=order[1:] + order[:1]))
+    assert {name for name in original if moved[name] != original[name]} == {"menu_open"}
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_manual_rot_recording_only_blocks_changes_to_its_own_key(app_config, explicit):
+    recording = app_config.tts.upload_directory / "specialist_access.wav16"
+    recording.parent.mkdir(parents=True, exist_ok=True)
+    recording.write_bytes(b"recording")
+    text = app_config.source.read_text().replace('weitere = "5"', 'weitere = ""')
+    if explicit:
+        text += '\n[ansagen_quellen]\nspecialist_access = "manuell"\n'
+    app_config.source.write_text(text)
+    config = load_config(app_config.source)
+    assert config.ivr_keys["weitere"] == ""
+    assert PromptGenerator(config)._manual_source("specialist_access") == recording
+    app_config.source.write_text(text.replace('rot = "9"', 'rot = "7"'))
+    with pytest.raises(ConfigError, match="Tastenansage specialist_access"):
+        load_config(app_config.source)
 
 
 def test_rendered_prompts_contain_released_texts(app_config) -> None:

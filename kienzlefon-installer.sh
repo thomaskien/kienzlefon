@@ -2,7 +2,7 @@
 # ==============================================================================
 # kienzlefon-installer.sh
 #
-# Version: 3.2.4
+# Version: 3.2.5
 # Changelog:
 # - 2.6.12: Nebenstellennamen in Asterisk uebernehmen und nach dem PJSIP-Reload pruefen.
 # - 2.4.4: G.722 und lokale Codec-Praeferenz fuer KI-Endpunkte dauerhaft erzeugen.
@@ -42,7 +42,7 @@
 
 set -Eeuo pipefail
 
-VERSION="3.2.4"
+VERSION="3.2.5"
 PROJECT_URL="https://github.com/thomaskien/kienzlefon"
 ARCHIVE_URL="${PROJECT_URL}/archive/refs/heads/main.tar.gz"
 KFX_INSTALLER_URL="https://raw.githubusercontent.com/thomaskien/kienzlefax-fuer-linux/main/kienzlefax-installer.sh"

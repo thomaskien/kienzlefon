@@ -1678,6 +1678,10 @@ document.querySelectorAll('.activate-candidate').forEach(button => button.addEve
 document.querySelectorAll('.load-preset').forEach(button => button.addEventListener('click', () => safely(async () => loadPreset(button.dataset.presetId, button.dataset.presetSource))));
 document.querySelectorAll('.rerecord-preset').forEach(button => button.addEventListener('click', () => safely(async () => { const preset = findPreset(button.dataset.presetId); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); await recordOverridePreset({preset_id:preset.id}); })));
 document.querySelectorAll('.delete-preset').forEach(button => button.addEventListener('click', () => safely(async () => { const preset = findPreset(button.dataset.presetId); if (!preset) throw new Error('Die gespeicherte Sonderansage wurde nicht gefunden.'); if (!confirm('Gespeicherte Sonderansage „' + preset.name + '“ löschen?')) return; await queue({action:'delete_override_preset', preset_id:preset.id}); })));
+// Beim nächsten Abspielen die aktuelle Telefonansage neu abrufen.
+document.querySelectorAll('audio[src*="kind=active"]').forEach(audio => {
+    audio.addEventListener('ended', () => audio.load());
+});
 document.querySelectorAll('[data-tree-play]').forEach(button => button.addEventListener('click', () => safely(async () => { const audio = document.getElementById(button.dataset.treePlay); if (!(audio instanceof HTMLAudioElement)) throw new Error('Für diese Ansage ist noch keine Vorschau verfügbar.'); document.querySelectorAll('#page-calltree audio').forEach(item => { if (item !== audio) { item.pause(); item.currentTime = 0; } }); await audio.play(); })));
 </script>
 <?php endif; ?>

@@ -19,8 +19,16 @@ WORKER = "kienzlefon-worker.service"
 CONTROL = "kienzlefon-control.service"
 AI = "kienzlefon-admission-listener.service"
 WEB = "kienzlefon-webinterface.service"
-PATHS = ("kienzlefon-webinterface-worker.path", "kienzlefon-webinterface-refresh.path")
+REFRESH_PATH = "kienzlefon-webinterface-refresh.path"
+PATHS = ("kienzlefon-webinterface-worker.path", REFRESH_PATH)
 UNITS = (WORKER, AI, CONTROL, WEB, *PATHS)
+# The bootstrap runs before the new Python package is installed. Use the same
+# selection for the rollback snapshot and the differential generation below.
+UPDATE_PROMPTS = (
+    "callback_direct", "callback_full", "callback_timeout", "no_selection_closed",
+    "menu_open", "menu_closed", "opening_hours_choice", "pharmacy_access",
+    "specialist_access", "submenu_five", "medication_choice", "more_concern", "concern_types",
+)
 DIALOG = {
     "zustellung": "Praxis-App, Verschlüsselung und Audio",
     "telefonie": "Eingangsrufnummern ergänzen",
@@ -214,7 +222,7 @@ class Wechsel:
                 base = self.s.root / directory.relative_to("/") if directory.is_absolute() else self.s.cfg.parent / directory
                 if key == "ansagen_master":
                     paths.add(base / "manifest.json")
-                for prompt in ("callback_direct", "callback_full", "callback_timeout", "no_selection_closed"):
+                for prompt in UPDATE_PROMPTS:
                     paths.update(base / f"{prompt}.{suffix}" for suffix in suffixes)
         backup = work / "sicherung"
         backup.mkdir(mode=0o700)
@@ -378,6 +386,9 @@ class Wechsel:
                 self.command("systemctl", "start", unit)
             elif not running and active:
                 self.command("systemctl", "stop", unit)
+        # A stopped path unit misses changes to the manifest during an update.
+        if (self.topic == "update" or restore) and desired.get(REFRESH_PATH, [False])[0]:
+            self.command("systemctl", "start", "kienzlefon-webinterface-refresh.service")
         observed = self.states()
         for unit, expected in desired.items():
             check(observed.get(unit) == expected, f"Dienstzustand von {unit} ist nicht bestätigt.")
@@ -534,10 +545,10 @@ class Wechsel:
             if self.topic == "update":
                 self.command(self.live / "python", "-IBc",
                              "from pathlib import Path; import sys; "
-                             "from kienzlefon.config import load_config, CALLBACK_PROMPTS; "
+                             "from kienzlefon.config import load_config; "
                              "from kienzlefon.prompts import PromptGenerator; "
-                             "PromptGenerator(load_config(Path(sys.argv[1]))).generate("
-                             "only=set(CALLBACK_PROMPTS) | {'no_selection_closed'})", s.cfg)
+                             "PromptGenerator(load_config(Path(sys.argv[1]))).generate(only=set(sys.argv[2:]))",
+                             s.cfg, *UPDATE_PROMPTS)
             if self.topic == "update" and old["funktionen"]["t2med"]:
                 # Convert the 2.5.0 handoff only if there is no newer TOML yet.
                 directory = s.cfg.parent

@@ -1,6 +1,6 @@
 <!--
 kienzlefon
-Version: 3.2.4
+Version: 3.2.5
 
 - 2.4.4: G.722-Fix fuer KI-Endpunkte in Installation und Updates dauerhaft uebernommen.
 - 2.4.3: Separate Kokoro-Python-Laufzeit fuer Systeme mit Python 3.13 ergaenzt.
@@ -49,7 +49,7 @@ direkt in der Praxis abgelegt oder verschlüsselt zur Abholung bereitgestellt.
 
 Demo-Server: https://kienzlefon.de
 
-**Version 3.2.4** · [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) · [Kopplung mit T2med](docs/CONTROL-V2-3.2.md) · [Telefonie und Middleware](docs/TELEFONIE-3.0.md) · [Änderungen](CHANGELOG.md) · [Installation](#installation)
+**Version 3.2.5** · [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) · [Kopplung mit T2med](docs/CONTROL-V2-3.2.md) · [Telefonie und Middleware](docs/TELEFONIE-3.0.md) · [Änderungen](CHANGELOG.md) · [Installation](#installation)
 
 Im Webadmin lassen sich SIP-Telefone und Nebenstellen mit externem Ziel anlegen, bearbeiten und entfernen. Die Hauptnummer aus Kienzlefax und weitere Eingangsnummern lassen sich einzeln auf den normalen Eingang, die Warteschlange, die priorisierte Warteschlange, ROT oder eine Nebenstelle legen.
 
@@ -321,7 +321,7 @@ wget -O kienzlefon-installieren.sh https://kienzlefon.de/kienzlefon-installieren
 sudo bash ./kienzlefon-installieren.sh
 ```
 
-Kienzlefon 3.2.4 unterstützt die [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) des Universalinstallers ab 1.13. Nach dem Paketbau `kienzlefon-3.2.4.tar.gz` und die gewählten Modularchive in `pakete/` neben den Universalinstaller legen. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` die Archive kontrollieren.
+Kienzlefon 3.2.5 unterstützt die [Modulschnittstelle 1](docs/MODULSCHNITTSTELLE-1.md) des Universalinstallers ab 1.13. Nach dem Paketbau `kienzlefon-3.2.5.tar.gz` und die gewählten Modularchive in `pakete/` neben den Universalinstaller legen. Mit `bash kienzlefon-installieren.sh --pakete-pruefen` die Archive kontrollieren.
 
 ### Als zweite Komponente nach Kienzlefax
 
@@ -353,8 +353,8 @@ Telepraxis-Demowebseite bleiben ausserhalb des Pakets.
 Nach dem Paketbau auf dem Linux-Server in einem frischen Verzeichnis die SHA-256-Prüfsumme vergleichen und den beiliegenden Installer starten.
 
 ```bash
-sha256sum -c kienzlefon-3.2.4.tar.gz.sha256 &&
-tar -xzf kienzlefon-3.2.4.tar.gz &&
+sha256sum -c kienzlefon-3.2.5.tar.gz.sha256 &&
+tar -xzf kienzlefon-3.2.5.tar.gz &&
 sudo bash kienzlefon/kienzlefon-installer.sh
 ```
 
