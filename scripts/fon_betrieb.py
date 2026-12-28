@@ -512,7 +512,7 @@ class Wechsel:
                             ("kienzlefon", "middleware-", "control-", "call-identities", "t2med-pairing", "commander-token-", "telepraxis-", "webinterface"))):
                     path.unlink(missing_ok=True)
             s.idle()
-            for cmd in ("manager reload", "pjsip reload", "dialplan reload", "features reload", "moh reload",
+            for cmd in ("manager reload", "pjsip reload", "dialplan reload", "module reload features", "moh reload",
                         "module reload app_queue.so"):
                 result = subprocess.run(["asterisk", "-rx", cmd], capture_output=True, text=True, timeout=25)
                 check(result.returncode == 0 and not any(x in (result.stdout + result.stderr).lower()

@@ -1423,10 +1423,16 @@ PY
 migrate_version_1_8(){
   local area="" number=""
   if ! "${VENV}/bin/python" -c 'import sys,tomllib; d=tomllib.load(open(sys.argv[1],"rb")); raise SystemExit(0 if "wahlregeln" in d else 1)' "$CONFIG_FILE"; then
-    ask_value area "Ortsvorwahl der Praxis mit fuehrender Null" ""
-    [[ "$area" =~ ^0[1-9][0-9]+$ ]] || die "Die Ortsvorwahl ist ungueltig."
-    ask_value number "Lokale Praxisrufnummer ohne Vorwahl" ""
-    [[ "$number" =~ ^[0-9]+$ ]] || die "Die Praxisrufnummer ist ungueltig."
+    while true; do
+      ask_value area "Ortsvorwahl der Praxis mit fuehrender Null" ""
+      [[ "$area" =~ ^0[1-9][0-9]+$ ]] && break
+      printf 'Bitte die Ortsvorwahl nur mit Ziffern und fuehrender Null eingeben.\n'
+    done
+    while true; do
+      ask_value number "Lokale Praxisrufnummer ohne Vorwahl" ""
+      [[ "$number" =~ ^[0-9]+$ ]] && break
+      printf 'Bitte die Praxisrufnummer nur mit Ziffern eingeben.\n'
+    done
   fi
   local arguments=(--config "$CONFIG_FILE" --template "$SOURCE_TARGET/config/kienzlefon.toml.example")
   [[ -z "$area" ]] || arguments+=(--area-code "$area")
@@ -1664,10 +1670,16 @@ collect_base_configuration(){
   ask_value KZF_CPU_THREADS "Whisper CPU-Threads (0=automatisch)" "0"
   collect_whisper_models
   collect_commander_configuration
-  ask_value KZF_AREA_CODE "Ortsvorwahl der Praxis mit fuehrender Null" ""
-  [[ "$KZF_AREA_CODE" =~ ^0[1-9][0-9]+$ ]] || die "Die Ortsvorwahl ist ungueltig."
-  ask_value KZF_PRACTICE_NUMBER "Lokale Praxisrufnummer ohne Vorwahl" ""
-  [[ "$KZF_PRACTICE_NUMBER" =~ ^[0-9]+$ ]] || die "Die Praxisrufnummer ist ungueltig."
+  while true; do
+    ask_value KZF_AREA_CODE "Ortsvorwahl der Praxis mit fuehrender Null" ""
+    [[ "$KZF_AREA_CODE" =~ ^0[1-9][0-9]+$ ]] && break
+    printf 'Bitte die Ortsvorwahl nur mit Ziffern und fuehrender Null eingeben.\n'
+  done
+  while true; do
+    ask_value KZF_PRACTICE_NUMBER "Lokale Praxisrufnummer ohne Vorwahl" ""
+    [[ "$KZF_PRACTICE_NUMBER" =~ ^[0-9]+$ ]] && break
+    printf 'Bitte die Praxisrufnummer nur mit Ziffern eingeben.\n'
+  done
 
   suggested_red=$((${KFX_PHONE_FIRST_EXTENSION:-201} + ${KFX_PHONE_COUNT:-1}))
   ask_yes_no KZF_RED_ENABLED \
@@ -2329,7 +2341,7 @@ configure_asterisk(){
   "${VENV}/bin/kienzlefon-asterisk" --config "$CONFIG_FILE"
   "${VENV}/bin/kienzlefon-control-setup" --config "$CONFIG_FILE" sync-names
   asterisk -rx "dialplan reload"
-  asterisk -rx "features reload"
+  asterisk -rx "module reload features"
   asterisk -rx "moh reload"
   "${VENV}/bin/kienzlefon-queue-setup" reload --config "$CONFIG_FILE"
   if [[ "$control_enabled" == "y" ]]; then
