@@ -113,7 +113,40 @@ def test_installer_asks_for_ai_extensions_and_exact_listener_binding() -> None:
     assert "/var/lib/kienzlefon/ai-call-results" in installer
     assert "UMask=0077" in installer
     assert "ReadWritePaths=/var/lib/kienzlefon/ai-call-results" in installer
-    assert 'asterisk -rx "features reload"' in installer
+    # "features reload" ist in Asterisk 13 und neuer kein eigener Befehl mehr.
+    assert 'asterisk -rx "module reload features"' in installer
+    assert '"module reload features"' in Path("scripts/fon_betrieb.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["neu", "migration"])
+def test_installer_asks_again_for_numbers_with_separators(tmp_path: Path, path: str) -> None:
+    if path == "neu":
+        installer = Path("kienzlefon-installer.sh").read_text(encoding="utf-8")
+        start = installer.index("  while true; do\n    ask_value KZF_AREA_CODE ")
+        questions = installer[start:installer.index("\n  suggested_red=", start)]
+        questions += '\nprintf "%s %s" "$KZF_AREA_CODE" "$KZF_PRACTICE_NUMBER"\n'
+        expected = "02331 123456"
+    else:
+        (tmp_path / "bin").mkdir()
+        for name, body in {"python": "exit 1", "kienzlefon-migration": 'printf "%s" "$*"'}.items():
+            stub = tmp_path / "bin" / name
+            stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            stub.chmod(0o755)
+        questions = 'CONFIG_FILE=test; SOURCE_TARGET=test; VENV="$1"\nmigrate_version_1_8\n'
+        expected = "--area-code 02331 --practice-number 123456"
+
+    def ask(answers: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", "source ./kienzlefon-installer.sh\n" + questions, "test", tmp_path],
+            input=answers, capture_output=True, text=True, timeout=20,
+        )
+
+    result = ask("023 31\n02331\n12 34-56\n123456\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("nur mit Ziffern") == 2
+    assert result.stdout.endswith(expected)
+    # Endet die Eingabe, bricht der Installer ab und fragt nicht endlos weiter.
+    assert ask("023 31\n").returncode != 0
 
 
 def test_ai_config_updater_preserves_existing_passwords(tmp_path: Path) -> None:
